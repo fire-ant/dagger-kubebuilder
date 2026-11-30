@@ -23,7 +23,7 @@ Go, controller-gen, setup-envtest and docker are **not** needed on the host for 
 
 | Tool | Version | Why |
 |---|---|---|
-| `dagger` | `v1.0.0-beta.26` | The engine `dagger.io/go` declares; installed from `dl.dagger.io` with per-platform sha256 checksums |
+| `dagger` | `v1.0.0-beta.30` | Latest beta; `dagger.io/go` needs beta.26 or later. Installed from `dl.dagger.io` with per-platform sha256 checksums |
 | `kubebuilder` | `4.10.1` | Scaffolding only (`kubebuilder create api`, `create webhook`, ...) |
 
 ```sh

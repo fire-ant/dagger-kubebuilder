@@ -2,13 +2,14 @@
 [tools]
 kubebuilder = "4.10.1"
 
-# The Dagger 1.0 beta CLI. beta.26 is the engine dagger.io/go declares (its dagger-module.toml
-# engineVersion); daggerverse still pins beta.15, which cannot load it.
+# The Dagger 1.0 beta CLI, the latest beta. dagger.io/go needs at least beta.26 (its
+# dagger-module.toml engineVersion); daggerverse still pins beta.15, which cannot load it.
+# Bump together with .dagger/modules/*/dagger-module.toml engineVersion and .github/workflows/test.yml.
 [tools."http:dagger"]
-version = "1.0.0-beta.26"
+version = "1.0.0-beta.30"
 
 [tools."http:dagger".platforms]
-linux-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.26/dagger_v1.0.0-beta.26_linux_arm64.tar.gz", checksum = "sha256:d98c0ebdcdddbd4ba197fd99cc7f822e0ebcd3a29c881c9d2d368ef274827aef" }
-linux-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.26/dagger_v1.0.0-beta.26_linux_amd64.tar.gz", checksum = "sha256:078e54e6f49f1c9012426d62dfa8d2b9d1dbd16c647685699696eb370251e0e0" }
-macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.26/dagger_v1.0.0-beta.26_darwin_arm64.tar.gz", checksum = "sha256:425cdd405389063c3af03d43a4d994c4dfffad17bd55e1c301530450306da97e" }
-macos-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.26/dagger_v1.0.0-beta.26_darwin_amd64.tar.gz", checksum = "sha256:331065a3ba4838ded5adb67c9e1fd709bedce3c2de1f8f4dd9ba4708b6328695" }
+linux-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_linux_arm64.tar.gz", checksum = "sha256:130ab71fdbd6dda95aa9d6615cab3f1342250a5af132fe5a049da1ef5b530e04" }
+linux-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_linux_amd64.tar.gz", checksum = "sha256:e3e2de23d5b83914ba059c248a497e6a50d82aa3b679aa0710e2969436a2d88f" }
+macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_darwin_arm64.tar.gz", checksum = "sha256:5f264e494ed8ce0fde40a5fff656f0d723e0c8d96adfb81b8862b8ce9f5ddee9" }
+macos-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_darwin_amd64.tar.gz", checksum = "sha256:c916ebcc3a107ebd6e5f0ab04eba20b53617c0353d90ca7b65c67819c5fda3df" }

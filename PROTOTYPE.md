@@ -8,7 +8,7 @@ Dagger takes over the lifecycle the Makefile drives, on top of the upstream `dag
 
 | Piece | Role |
 |---|---|
-| `mise.toml` | Pins kubebuilder 4.10.1 and the Dagger CLI (v1.0.0-beta.26, the engine `dagger.io/go` declares) |
+| `mise.toml` | Pins kubebuilder 4.10.1 and the Dagger CLI (v1.0.0-beta.30; `dagger.io/go` needs beta.26 or later) |
 | `dagger.toml` | Installs `dagger.io/go` (v0.5.0, locked in `dagger.lock`) and the local `kubebuilder` module; wires `go.base = dag://kubebuilder/base` |
 | `.dagger/modules/kubebuilder` | One pinned Go base: golang:1.24-alpine + controller-gen v0.19.0 + envtest 1.34.1 assets (sha256-pinned), plus `manager` / `image` |
 | `generate.go` | `make generate` and `make manifests` as root `//go:generate controller-gen ... paths=./...` directives, so new API groups are covered |
