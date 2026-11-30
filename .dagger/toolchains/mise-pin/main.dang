@@ -1,0 +1,68 @@
+"""
+mise-pin: a toolchain module's version, resolved the same way everywhere.
+
+  1. the toolchain's own `version` setting: dagger.toml settings, an `--env` overlay, user config, or `.env`
+     (`<MODULE>_VERSION`, e.g. KUSTOMIZE_VERSION) when `defaults_from_dotenv` is on;
+  2. the workspace's committed mise.toml `[tools]` entry, read in-graph, so it applies with or without the mise
+     binary and the same way locally and in CI;
+  3. the toolchain's built-in default.
+
+A mise.toml pin this reader cannot interpret (a `[tools."x"]` table, an array, `latest`) raises instead of
+falling back, so the host and the Dagger build never silently use different versions.
+"""
+type MisePin {
+  """[version, source] for a toolchain: source is "setting", "mise.toml" or "default"."""
+  pub resolve(ws: Workspace!, setting: String, keys: [String!]!, default: String!): [String!]! {
+    if (setting != null and setting! != "") {
+      [setting!, "setting"]
+    } else {
+      let pinned = lookup(ws, keys)
+      if (pinned != "") { [pinned, "mise.toml"] } else { [default, "default"] }
+    }
+  }
+
+  """The version the workspace's mise.toml pins for the first of `keys` it declares, or ""."""
+  pub lookup(ws: Workspace!, keys: [String!]!): String! {
+    let dir = ws.directory(".", include: ["mise.toml"])
+    if (keys.isEmpty or dir.glob("mise.toml").isEmpty) { "" } else {
+      let config = dir.file("mise.toml").contents
+      keys.reduce("") { found, key => if (found != "") { found } else { versionOf(config, key) } }
+    }
+  }
+
+  """The body of the `[tools]` table: its lines after the header, up to the next table."""
+  let toolsSection(config: String!): String! {
+    let hits = ("\n" + config).split("\n[").dropFirst(1).filter { b => b.hasPrefix("tools]") }
+    if (hits.isEmpty) { "" } else { (hits[0] ?? "").split("\n").dropFirst(1).join("\n") }
+  }
+
+  """`key`'s version: `key = "1.2.3"`, `"key" = "1.2.3"` or `key = { version = "1.2.3", ... }`; "" when the
+  key is not declared. Any other declared shape raises."""
+  let versionOf(config: String!, key: String!): String! {
+    if (config.contains("[tools.\"" + key + "\"") or config.contains("[tools." + key + "]") or config.contains("[[tools." + key)) {
+      raise "mise.toml declares " + key + " as a table; pin it as `" + key + " = \"<version>\"` for Dagger to read it"
+    }
+    let version = toolsSection(config).split("\n").reduce("") { found, line =>
+      if (found != "") { found } else {
+        let parts = line.split("=")
+        let k = (parts[0] ?? "").trimSpace.trim("\"")
+        if (k != key or parts.length < 2) { "" } else {
+          let value = parts.dropFirst(1).join("=").trimSpace
+          if (value.hasPrefix("\"")) {
+            value.split("\"")[1] ?? ""
+          } else {
+            let m = value.match(`version\s*=\s*"([^"]+)"`)
+            if (m == null) {
+              raise "mise.toml pins " + key + " as `" + value + "`; Dagger reads only a string or { version = \"...\" }"
+            }
+            m!.captures[0] ?? ""
+          }
+        }
+      }
+    }
+    if (version == "latest") {
+      raise "mise.toml pins " + key + " to `latest`; pin an exact version so Dagger and the host agree"
+    }
+    version
+  }
+}

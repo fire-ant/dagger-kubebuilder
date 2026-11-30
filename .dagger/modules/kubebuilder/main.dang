@@ -2,14 +2,15 @@
 kubebuilder: the controller's artifacts and its end-to-end test, replacing the Makefile's
 docker-build, build-installer and test-e2e targets.
 
-The manager binary is dagger.io/go's build of the `cmd` package, wired in through the `manager` setting
-(`manager = "dag://go/modules/packages/binary?go-module=.&go-package=cmd"`), so there is one build path.
+Its inputs are wired settings: the manager binary is dagger.io/go's build of the `cmd` package
+(`dag://go/modules/packages/binary?go-module=.&go-package=cmd`), so there is one build path, and kustomize and
+k3s come from their toolchain modules, which resolve their own versions.
 
   - `image`      the distroless controller image (Dockerfile final stage) around that binary;
   - `installer`  `make build-installer`: kustomize's config/default with the image set, as one YAML;
   - `e2e`        deploy the installer to an ephemeral k3s cluster (Kubernetes 1.34, envtest's line)
                  with the image served from an in-graph registry, wait for the manager, apply the
-                 sample Widget. No kind, no Docker daemon, no kubeconfig on the host.
+                 sample Widget, all inside the Dagger engine: no kind, no host kubeconfig.
 """
 type Kubebuilder {
   """The manager binary: dagger.io/go's build of the `cmd` package, for the engine's platform."""
@@ -21,20 +22,14 @@ type Kubebuilder {
   """Small shell image for tool containers."""
   let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
-  """kustomize version (Makefile KUSTOMIZE_VERSION) and its release tarball sha256 per architecture."""
-  let kustomizeVersion: String! = "v5.7.1"
-  let kustomizeArm64: String! = "sha256:4261a040217df3bd6896597c3986d1465925726e4f22a945304b5233a4dcdbda"
-  let kustomizeAmd64: String! = "sha256:ea375e7372f9aa029129d4b2d16c66b7750b7f1213c4f66f910d981c895818d8"
+  """kustomize: `dag://kustomize/binary` (the kustomize toolchain resolves its version)."""
+  kustomize: File!
 
-  """k3s for e2e: the 1.34 line, matching envtest and k8s.io/api."""
-  let k3sImage: String! = "rancher/k3s:v1.34.13-k3s1@sha256:fb940fd33b04fe6894e5c09ca1d976e25a5eb378e2ee49144401d660dd1d306f"
+  """The k3s container for e2e: `dag://k3s/container` (the k3s toolchain resolves its version)."""
+  k3s: Container!
+
   let registryImage: String! = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
   let craneImage: String! = "gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b"
-
-  let arch: String! {
-    let p = toString(defaultPlatform).trim("\"")
-    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
-  }
 
   """The controller image: replaces `make docker-build` without docker build or buildx. Publish with
   `dagger call kubebuilder image publish --address <ref>`."""
@@ -44,18 +39,6 @@ type Kubebuilder {
       .withFile("/manager", manager)
       .withUser("65532:65532")
       .withEntrypoint(["/manager"])
-  }
-
-  """kustomize, from the release tarball pinned by checksum."""
-  pub kustomize: File! {
-    let name = "kustomize_" + kustomizeVersion + "_linux_" + arch + ".tar.gz"
-    let url = "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2F" + kustomizeVersion + "/" + name
-    let sum = if (arch == "arm64") { kustomizeArm64 } else { kustomizeAmd64 }
-    container
-      .from(alpineImage)
-      .withMountedFile("/in/" + name, http(url: url, checksum: sum))
-      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/" + name + " -C /out kustomize"])
-      .file("/out/kustomize")
   }
 
   """The consolidated install YAML: `make build-installer IMG=<img>` (CRDs, RBAC, manager), with the
@@ -91,8 +74,7 @@ type Kubebuilder {
       .withExec(["crane", "push", "--insecure", "/image.tar", ref])
       .stdout
       .trimSpace
-    let k3s = container
-      .from(k3sImage)
+    let server = k3s
       .withServiceBinding("registry", registry)
       .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
       .withNewFile("/usr/bin/k3s-e2e.sh", k3sEntry, permissions: 493)
@@ -102,9 +84,8 @@ type Kubebuilder {
       .withEnvVariable("PUSHED", pushed)
       .withExposedPort(6443)
       .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
-    container
-      .from(k3sImage)
-      .withServiceBinding("k3s", k3s)
+    k3s
+      .withServiceBinding("k3s", server)
       .withMountedCache("/kube", kube)
       .withFile("/e2e/install.yaml", installer(ws, img: ref))
       .withFile("/e2e/sample.yaml", ws.file("config/samples/demo_v1alpha1_widget.yaml"))

@@ -1,71 +1,31 @@
 """
-kubebuilder-env: the Makefile's tool-download machinery as one pinned Go base container.
+kubebuilder-env: the Go base container dagger.io/go runs test, build and `go generate` in, wired through the
+go module's `base` setting (`base = "dag://kubebuilder-env/base"`).
 
-dagger.io/go runs test, build and `go generate`; this module only supplies the container it runs them in,
-wired through the go module's `base` setting (`base = "dag://kubebuilder-env/base"`). It is a module of its
-own because the `kubebuilder` module consumes dagger.io/go's build, and a module cannot both feed the go
-module's base and read its output (Dagger rejects that as a recursive call).
+It pins nothing itself: the Go toolchain, controller-gen and the envtest control plane come from the
+`golang`, `controller-gen` and `envtest` toolchain modules through wired settings, and each of those resolves
+its own version (setting, then mise.toml, then its default).
 
-The container is the pinned Go toolchain (cgo off, as the Dockerfile builds) plus:
-
-  - controller-gen at the version the Makefile pins (CONTROLLER_TOOLS_VERSION), on PATH, so the
-    `//go:generate controller-gen ...` directives replace `make generate manifests`;
-  - the envtest control plane (etcd, kube-apiserver, kubectl) from the controller-tools
-    `envtest-v<k8s>` release, sha256-pinned per platform, at /usr/local/kubebuilder/bin with
-    KUBEBUILDER_ASSETS set, so it replaces `setup-envtest use` and its runtime download.
+It is a module of its own because the `kubebuilder` module consumes dagger.io/go's build, and a module cannot
+both feed the go module's base and read its output (Dagger rejects that as a recursive call).
 """
 type KubebuilderEnv {
-  """Go toolchain image (Dockerfile builder: golang:1.24)."""
-  let goImage: String! = "golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"
+  """The Go toolchain container: `dag://golang/container`."""
+  golang: Container!
 
-  """controller-tools version (Makefile CONTROLLER_TOOLS_VERSION)."""
-  let controllerToolsVersion: String! = "v0.19.0"
+  """controller-gen: `dag://controller-gen/binary`."""
+  controllerGen: File!
 
-  """envtest Kubernetes version; tracks k8s.io/api in go.mod (v0.34.1 -> 1.34.1)."""
-  let envtestVersion: String! = "1.34.1"
+  """The envtest control-plane binaries: `dag://envtest/assets`."""
+  envtest: Directory!
 
-  """sha256 of envtest-v<envtestVersion>-linux-arm64.tar.gz (verified against the release's .sha512)."""
-  let envtestArm64: String! = "sha256:cb56759108ea15933abf79d8573bbf66cca8c13e20425d7bc9f95941a060649d"
-
-  """sha256 of envtest-v<envtestVersion>-linux-amd64.tar.gz (verified against the release's .sha512)."""
-  let envtestAmd64: String! = "sha256:c8500090806ed5ce4064eeeb2a5666476a5168c1f4ff0eadd54fe59b22c4baa7"
-
-  let arch: String! {
-    let p = toString(defaultPlatform).trim("\"")
-    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
-  }
-
-  """controller-gen, built once from the pinned controller-tools module."""
-  pub controllerGen: File! {
-    container
-      .from(goImage)
-      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-gomod"))
-      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-gobuild"))
-      .withEnvVariable("CGO_ENABLED", "0")
-      .withEnvVariable("GOBIN", "/out")
-      .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@" + controllerToolsVersion])
-      .file("/out/controller-gen")
-  }
-
-  """The envtest control-plane binaries for the engine's platform: etcd, kube-apiserver, kubectl."""
-  pub envtestAssets: Directory! {
-    let name = "envtest-v" + envtestVersion + "-linux-" + arch + ".tar.gz"
-    let url = "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v" + envtestVersion + "/" + name
-    let sum = if (arch == "arm64") { envtestArm64 } else { envtestAmd64 }
-    container
-      .from(goImage)
-      .withMountedFile("/in/" + name, http(url: url, checksum: sum))
-      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/" + name + " -C /out --strip-components=2"])
-      .directory("/out")
-  }
-
-  """The Go base for dagger.io/go: wire with `base = "dag://kubebuilder-env/base"`."""
+  """The Go base for dagger.io/go: cgo off (as the Dockerfile builds), controller-gen on PATH, and the
+  envtest binaries at /usr/local/kubebuilder/bin with KUBEBUILDER_ASSETS set."""
   pub base: Container! {
-    container
-      .from(goImage)
+    golang
       .withEnvVariable("CGO_ENABLED", "0")
       .withFile("/usr/local/bin/controller-gen", controllerGen)
-      .withDirectory("/usr/local/kubebuilder/bin", envtestAssets)
+      .withDirectory("/usr/local/kubebuilder/bin", envtest)
       .withEnvVariable("KUBEBUILDER_ASSETS", "/usr/local/kubebuilder/bin")
   }
 }

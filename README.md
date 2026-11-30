@@ -15,20 +15,13 @@ modules. The `Widget` API (`demo.example.com/v1alpha1`) is the scaffold's exampl
 - [mise](https://mise.jdx.dev/getting-started.html)
 - A container runtime for the Dagger engine (Docker, OrbStack, Podman, ...)
 
-Go, controller-gen, setup-envtest, kustomize, kind and docker are **not** needed on the host for the Dagger
-workflow.
+`mise install` puts the pinned tools on the host (below). The Dagger workflow itself needs only `dagger`:
+kind, docker, setup-envtest and the Makefile's `bin/` downloads are not used.
 
 ### mise
 
-[`mise.toml`](mise.toml) pins the two host tools:
-
-| Tool | Version | Why |
-|---|---|---|
-| `dagger` | `v1.0.0-beta.30` | Latest beta; `dagger.io/go` needs beta.26 or later. Installed from `dl.dagger.io` with per-platform sha256 checksums |
-| `kubebuilder` | `4.10.1` | Scaffolding only (`kubebuilder create api`, `create webhook`, ...) |
-
-Activate mise in your shell once, so `cd`-ing into the repo puts the pinned `dagger` and `kubebuilder` on
-`PATH` and you can run them directly instead of through `mise exec --`:
+Activate mise in your shell once, so `cd`-ing into the repo puts the pinned tools on `PATH` and you run
+`dagger`, `kubebuilder`, `controller-gen` ... directly instead of through `mise exec --`:
 
 ```sh
 echo 'eval "$(mise activate zsh)"' >> ~/.zshrc   # bash: mise activate bash; fish: mise activate fish | source
@@ -40,18 +33,77 @@ dagger version                                     # v1.0.0-beta.30
 Editors and other non-interactive tools that don't load your shell rc can use mise's shims instead
 (`mise activate --shims`). `mise exec -- dagger ...` keeps working everywhere without activation.
 
-### Dagger
+[`mise.toml`](mise.toml) pins:
 
-[`dagger.toml`](dagger.toml) is the Dagger workspace; [`dagger.lock`](dagger.lock) pins the upstream modules. It
-installs:
+| Tool | Version | Used by |
+|---|---|---|
+| `dagger` | `v1.0.0-beta.30` | the host CLI; installed from `dl.dagger.io` with per-platform sha256 checksums |
+| `kubebuilder` | `4.10.1` | the host only: scaffolding (`kubebuilder create api`, `create webhook`, ...) |
+| `go` | `1.24` | the host and the `golang` toolchain (the Go base for build, test, generate) |
+| `go:sigs.k8s.io/controller-tools/cmd/controller-gen` | `0.19.0` | the host and the `controller-gen` toolchain |
+| `kustomize` | `5.7.1` | the host and the `kustomize` toolchain (the installer) |
+
+### Tool versions
+
+Each tool the Dagger build uses lives in its own toolchain module under [`.dagger/toolchains`](.dagger/toolchains),
+with one `version` setting and a built-in default. Its version resolves, lowest precedence first:
+
+| # | Source | Example | Notes |
+|---|---|---|---|
+| 1 | The toolchain's default | `defaultVersion` in `.dagger/toolchains/kustomize/main.dang` | Always present: a toolchain works with no mise and no settings. |
+| 2 | [`mise.toml`](mise.toml) `[tools]` | `kustomize = "5.7.1"` | Read in-graph from the committed file, so it applies without the mise binary and CI resolves the same version as your laptop. |
+| 3 | `.env` (gitignored) | `KUSTOMIZE_VERSION=v5.6.0` | `<MODULE>_VERSION`; enabled by `defaults_from_dotenv` in [`dagger.toml`](dagger.toml). For local experiments. |
+| 4 | [`dagger.toml`](dagger.toml) settings | `[modules.kustomize.settings]` `version = "v5.6.0"` | Committed, explicit override. Also `dagger module settings kustomize version v5.6.0`. |
+| 5 | `--env` overlays, user config | `[env.ci.modules.kustomize.settings]`, `~/.config/dagger/config.toml` | Situational or per-developer. |
+
+`dagger call <tool> resolved-version` prints the version and which layer it came from:
+
+```sh
+$ dagger call kustomize resolved-version
+v5.7.1 (mise.toml)
+```
+
+| Toolchain | Provides | mise key | `.env` key | Default |
+|---|---|---|---|---|
+| [`golang`](.dagger/toolchains/golang/main.dang) | Go base image | `go` | `GOLANG_VERSION` | `1.24` |
+| [`controller-gen`](.dagger/toolchains/controller-gen/main.dang) | controller-gen binary | `go:sigs.k8s.io/controller-tools/cmd/controller-gen` | `CONTROLLER_GEN_VERSION` | `v0.19.0` |
+| [`envtest`](.dagger/toolchains/envtest/main.dang) | etcd, kube-apiserver, kubectl | (not a mise tool) | `ENVTEST_VERSION` | `1.34.1` |
+| [`kustomize`](.dagger/toolchains/kustomize/main.dang) | kustomize binary | `kustomize`, `aqua:kubernetes-sigs/kustomize` | `KUSTOMIZE_VERSION` | `v5.7.1` |
+| [`k3s`](.dagger/toolchains/k3s/main.dang) | k3s server and kubectl for e2e | (not a mise tool) | `K3S_VERSION` | `v1.34.13-k3s1` |
+| `golangci-lint` (upstream) | golangci-lint | not read | `GOLANGCI_LINT_VERSION` | the module's |
+| `staticcheck` (upstream) | Staticcheck | not read | `STATICCHECK_VERSION` | the module's |
+
+Rules worth knowing:
+
+- **Integrity.** Each default version is pinned by digest or sha256. Any other version is checked against the
+  checksum file its upstream release publishes (kustomize `checksums.txt`, envtest `.sha512`), and the build fails
+  if that does not match or the release does not exist. controller-gen is built with `go install`, so the Go
+  checksum database verifies every version. Images selected by tag (`golang`, `k3s` overrides) are pinned to a
+  digest in [`dagger.lock`](dagger.lock) the first time they resolve; commit that change.
+- **mise pins Dagger cannot read raise.** A `[tools."x"]` table, an array or `latest` fails the build rather than
+  silently falling back to the default, so the host and the Dagger build cannot drift apart unnoticed.
+- **Only the repository's `mise.toml` is read.** `mise.local.toml`, parent-directory and global mise configs can
+  change what the host runs without the Dagger build seeing it; put shared pins in `mise.toml`.
+- **`.env` is strict.** `${VAR}` expands against your shell, but an unset `${VAR}` is an error for every Dagger
+  command; use `${VAR:-default}`. A `dagger.toml` setting always beats `.env`.
+- **`GO_VERSION` does nothing**: it is the upstream `go` module's setting, ignored because its `base` is wired
+  to `kubebuilder-env`. Use `GOLANG_VERSION`.
+- **The upstream linters don't read mise.toml.** Their `version` is a plain string setting, and Dagger can only
+  wire object values between modules; set them in `.env` or `dagger.toml`.
+
+### Dagger modules
+
+[`dagger.toml`](dagger.toml) is the Dagger workspace; [`dagger.lock`](dagger.lock) pins the upstream modules and
+any image resolved by tag.
 
 | Module | Source | Role |
 |---|---|---|
-| `go` | `dagger.io/go` | Discovers the Go module; runs `go test` (envtest), `go generate`, the generated-files `stale` check and `go build`. Its `base` is wired to `dag://kubebuilder-env/base`; `config/` and `hack/boilerplate.go.txt` are mounted with the source. |
-| `golangci-lint` | `dagger.io/go/golangci-lint` | Lints with the scaffold's [`.golangci.yml`](.golangci.yml) (the module bundles its own golangci-lint version). |
-| `staticcheck` | `dagger.io/go/staticcheck` | Runs Staticcheck rooted at [`staticcheck.conf`](staticcheck.conf) (Ginkgo/Gomega dot imports allowed). |
-| `kubebuilder-env` | [`.dagger/modules/kubebuilder-env`](.dagger/modules/kubebuilder-env/main.dang) | The Makefile's tool downloads as one pinned Go base: golang:1.24-alpine by digest, controller-gen v0.19.0 and the envtest 1.34.1 control plane (sha256-pinned, `KUBEBUILDER_ASSETS` set). |
-| `kubebuilder` | [`.dagger/modules/kubebuilder`](.dagger/modules/kubebuilder/main.dang) | The controller image, the installer YAML and the k3s e2e. Its `manager` setting is wired to `dag://go/modules/packages/binary?go-module=.&go-package=cmd`, so the image ships the binary `dagger.io/go` built. |
+| `go` | `dagger.io/go` | Discovers the Go module; runs `go test` (envtest), `go generate`, the generated-files `stale` check and `go build`. `base = dag://kubebuilder-env/base`; `config/` and `hack/boilerplate.go.txt` are mounted with the source. |
+| `golangci-lint` | `dagger.io/go/golangci-lint` | Lints with the scaffold's [`.golangci.yml`](.golangci.yml). |
+| `staticcheck` | `dagger.io/go/staticcheck` | Staticcheck rooted at [`staticcheck.conf`](staticcheck.conf) (Ginkgo/Gomega dot imports allowed). |
+| `golang`, `controller-gen`, `envtest`, `kustomize`, `k3s` | [`.dagger/toolchains`](.dagger/toolchains) | One tool each, versioned as above. `mise-pin` is their shared mise.toml reader (a dependency, not installed). |
+| `kubebuilder-env` | [`.dagger/modules/kubebuilder-env`](.dagger/modules/kubebuilder-env/main.dang) | The Go base: `golang`, `controller-gen` and `envtest` wired in as settings, cgo off, `KUBEBUILDER_ASSETS` set. Pins nothing itself. |
+| `kubebuilder` | [`.dagger/modules/kubebuilder`](.dagger/modules/kubebuilder/main.dang) | The controller image, the installer YAML and the k3s e2e, with `manager` wired to `dagger.io/go`'s build of `cmd` and `kustomize`/`k3s` wired from their toolchains. |
 
 Generation is driven by `//go:generate controller-gen ...` directives in [`generate.go`](generate.go). They run
 the same commands as `make generate` and `make manifests`.
@@ -84,8 +136,8 @@ this one against a separately named engine with `DAGGER_ENGINE=container://<name
 
 [`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs two jobs with the
 [Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check` and
-`dagger call kubebuilder e2e`. Its `version` must match the `dagger` pin in `mise.toml`. No Go, kind or docker
-setup steps are needed on the runner.
+`dagger call kubebuilder e2e`. Its `version` must match the `dagger` pin in `mise.toml`. No Go, kind, docker or
+mise setup steps are needed on the runner: the toolchains read `mise.toml` from the checkout.
 
 ## Kubebuilder workflows
 

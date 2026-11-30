@@ -9,10 +9,12 @@ wherever they cover a step.
 
 | Piece | Role |
 |---|---|
-| `mise.toml` | Pins kubebuilder 4.10.1 and the Dagger CLI (v1.0.0-beta.30; `dagger.io/go` needs beta.26 or later) |
-| `dagger.toml` / `dagger.lock` | Installs `dagger.io/go`, `dagger.io/go/golangci-lint`, `dagger.io/go/staticcheck` (v0.5.0) and the two local modules; wires `go.base = dag://kubebuilder-env/base` and `kubebuilder.manager = dag://go/modules/packages/binary?go-module=.&go-package=cmd` |
-| `.dagger/modules/kubebuilder-env` | The pinned Go base: golang:1.24-alpine (cgo off) + controller-gen v0.19.0 + envtest 1.34.1 assets (sha256-pinned) |
-| `.dagger/modules/kubebuilder` | `image`, `kustomize` (v5.7.1, sha256-pinned), `installer`, `e2e` (k3s v1.34.13 + registry + crane, all by digest) |
+| `mise.toml` | Pins the Dagger CLI (v1.0.0-beta.30), kubebuilder, Go, controller-gen and kustomize for the host; the Dagger toolchains read the same pins in-graph |
+| `dagger.toml` / `dagger.lock` | Installs the upstream Go modules (v0.5.0), the toolchains and the two composition modules, and wires them together (`go.base`, `kubebuilder-env.*`, `kubebuilder.*`); `defaults_from_dotenv` enables `.env` overrides |
+| `.dagger/toolchains/{golang,controller-gen,envtest,kustomize,k3s}` | One tool each: a `version` setting resolved setting > mise.toml > default, defaults pinned by digest/sha256, other versions checked against the publisher's checksum file |
+| `.dagger/toolchains/mise-pin` | The shared in-graph mise.toml reader (a dependency of the toolchains); raises on pins it cannot read |
+| `.dagger/modules/kubebuilder-env` | The Go base, composed from the wired `golang`, `controller-gen` and `envtest` toolchains; pins nothing |
+| `.dagger/modules/kubebuilder` | `image`, `installer`, `e2e`, with the manager, kustomize and k3s wired in; the runtime, registry and crane images by digest |
 | `generate.go` | `make generate` and `make manifests` as root `//go:generate controller-gen ... paths=./...` directives |
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
 | `.github/workflows/ci.yml` | `dagger check` and `dagger call kubebuilder e2e` through `dagger/dagger-for-github` |
@@ -43,9 +45,12 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 - The image and the k3s e2e build for the engine's architecture only; multi-arch publish (`docker-buildx`) is next.
 - The e2e checks rollout and that a `Widget` is accepted, not reconciliation behaviour (the scaffold controller
   does nothing yet). The kind-based Go suite in `test/e2e` (metrics endpoint, cert-manager) is not ported.
-- Version coupling: controller-gen, envtest, kustomize, k3s and the Go image are pinned in the dang modules while
-  `go.mod` carries controller-runtime / k8s.io/api. A `@check` comparing them is the intended guard.
-- Pins live in dang constants, not `mise.lock`; moving them to a lock-driven environment (lockenv) is open.
+- Version coupling: envtest and k3s track the Kubernetes minor of `k8s.io/api` in `go.mod`, and controller-gen tracks
+  controller-runtime, but nothing checks that. A `@check` comparing them is the intended guard.
+- mise.toml is read for versions only; `mise.lock` checksums are not used, so a mise-pinned version other than a
+  toolchain default is verified against the publisher's checksum file rather than the lock.
+- The upstream linters (golangci-lint, Staticcheck) take versions from `.env` / `dagger.toml` only: their `version` is
+  a string setting and Dagger wires only object values between modules.
 - `sagikazarmark/daggerverse-beta/k3s` was evaluated as a replacement for the hand-written k3s service: at
   `f6a0cf2` its `kubectl` dependency does not load on beta.30 (legacy `FunctionCachePolicy.Never` spelling), and the
   repository carries no licence, so it is neither installed nor vendored.

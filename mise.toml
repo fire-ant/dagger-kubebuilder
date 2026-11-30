@@ -1,6 +1,15 @@
-# Tool pins for the prototype. kubebuilder is the scaffolder only; the lifecycle runs through dagger.
+# Tool pins. mise installs these on the host, and the Dagger toolchain modules read the same pins from this file
+# in-graph (no mise binary needed, so CI resolves the same versions). A Dagger setting or .env overrides them;
+# a tool missing here falls back to its toolchain module's default. See README "Tool versions".
 [tools]
+# Scaffolder only; the lifecycle runs through dagger.
 kubebuilder = "4.10.1"
+# Read by .dagger/toolchains/golang (the Go base for build, test and generate).
+go = "1.24"
+# Read by .dagger/toolchains/controller-gen (the go: backend builds it with the go above).
+"go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.19.0"
+# Read by .dagger/toolchains/kustomize.
+kustomize = "5.7.1"
 
 # The Dagger 1.0 beta CLI, the latest beta. dagger.io/go needs at least beta.26 (its
 # dagger-module.toml engineVersion); daggerverse still pins beta.15, which cannot load it.

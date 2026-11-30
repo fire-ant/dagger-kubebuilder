@@ -1,0 +1,54 @@
+"""
+envtest: the Kubernetes control plane (etcd, kube-apiserver, kubectl) envtest runs, from the controller-tools
+`envtest-v<version>` release. It replaces `setup-envtest use` and its runtime download.
+
+`version` overrides it (`.env`: ENVTEST_VERSION); it is not a mise tool, so otherwise the default below applies
+(k8s.io/api v0.34.1). The default tarballs are sha256-pinned. Any other version is checked against the .sha512
+file the release publishes: an integrity check against the publisher's own file, not a pin.
+"""
+type Envtest {
+  """Kubernetes version, e.g. "1.34.1". Null: the default."""
+  version: String = null
+
+  let defaultVersion: String! = "1.34.1"
+  let defaultArm64: String! = "sha256:cb56759108ea15933abf79d8573bbf66cca8c13e20425d7bc9f95941a060649d"
+  let defaultAmd64: String! = "sha256:c8500090806ed5ce4064eeeb2a5666476a5168c1f4ff0eadd54fe59b22c4baa7"
+  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+
+  let resolved(ws: Workspace!): [String!]! {
+    misePin.resolve(ws, setting: version, keys: [], default: defaultVersion)
+  }
+
+  """The resolved version and its source: `<version> (setting|default)`."""
+  pub resolvedVersion(ws: Workspace!): String! {
+    let r = resolved(ws)
+    (r[0] ?? "").trimPrefix("v") + " (" + (r[1] ?? "") + ")"
+  }
+
+  let arch: String! {
+    let p = toString(defaultPlatform).trim("\"")
+    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
+  }
+
+  """The control-plane binaries for the engine's platform, for KUBEBUILDER_ASSETS."""
+  pub assets(ws: Workspace!): Directory! {
+    let v = (resolved(ws)[0] ?? "").trimPrefix("v")
+    let name = "envtest-v" + v + "-linux-" + arch + ".tar.gz"
+    let url = "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v" + v + "/" + name
+    let tarball = if (v == defaultVersion) {
+      http(url: url, checksum: if (arch == "arm64") { defaultArm64 } else { defaultAmd64 })
+    } else {
+      Dagger.container
+        .from(alpineImage)
+        .withMountedFile("/in/" + name, http(url: url))
+        .withMountedFile("/in/" + name + ".sha512", http(url: url + ".sha512"))
+        .withExec(["sh", "-c", "cd /in && echo \"$(awk '{print $1}' " + name + ".sha512)  " + name + "\" | sha512sum -c - && cp " + name + " /verified.tar.gz"])
+        .file("/verified.tar.gz")
+    }
+    Dagger.container
+      .from(alpineImage)
+      .withMountedFile("/in/envtest.tar.gz", tarball)
+      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/envtest.tar.gz -C /out --strip-components=2"])
+      .directory("/out")
+  }
+}
