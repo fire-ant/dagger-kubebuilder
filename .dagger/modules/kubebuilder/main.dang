@@ -1,0 +1,93 @@
+"""
+kubebuilder: the Makefile's tool-download machinery as one pinned Go base container.
+
+dagger.io/go runs test, build and `go generate`; this module only supplies the container it runs them
+in (wired through the go module's `base` setting). The container is the pinned Go toolchain plus:
+
+  - controller-gen at the version the Makefile pins (CONTROLLER_TOOLS_VERSION), on PATH, so the
+    `//go:generate controller-gen ...` directives replace `make generate manifests`;
+  - the envtest control plane (etcd, kube-apiserver, kubectl) from the controller-tools
+    `envtest-v<k8s>` release, sha256-pinned per platform, at /usr/local/kubebuilder/bin with
+    KUBEBUILDER_ASSETS set, so it replaces `setup-envtest use` and its runtime download.
+"""
+type Kubebuilder {
+  """Go toolchain image (Dockerfile builder: golang:1.24)."""
+  let goImage: String! = "golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"
+
+  """controller-tools version (Makefile CONTROLLER_TOOLS_VERSION)."""
+  let controllerToolsVersion: String! = "v0.19.0"
+
+  """envtest Kubernetes version; tracks k8s.io/api in go.mod (v0.34.1 -> 1.34.1)."""
+  let envtestVersion: String! = "1.34.1"
+
+  """sha256 of envtest-v<envtestVersion>-linux-arm64.tar.gz (verified against the release's .sha512)."""
+  let envtestArm64: String! = "sha256:cb56759108ea15933abf79d8573bbf66cca8c13e20425d7bc9f95941a060649d"
+
+  """sha256 of envtest-v<envtestVersion>-linux-amd64.tar.gz (verified against the release's .sha512)."""
+  let envtestAmd64: String! = "sha256:c8500090806ed5ce4064eeeb2a5666476a5168c1f4ff0eadd54fe59b22c4baa7"
+
+  let arch: String! {
+    let p = toString(defaultPlatform).trim("\"")
+    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
+  }
+
+  """controller-gen, built once from the pinned controller-tools module."""
+  pub controllerGen: File! {
+    container
+      .from(goImage)
+      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-gomod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-gobuild"))
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withEnvVariable("GOBIN", "/out")
+      .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@" + controllerToolsVersion])
+      .file("/out/controller-gen")
+  }
+
+  """The envtest control-plane binaries for the engine's platform: etcd, kube-apiserver, kubectl."""
+  pub envtestAssets: Directory! {
+    let name = "envtest-v" + envtestVersion + "-linux-" + arch + ".tar.gz"
+    let url = "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v" + envtestVersion + "/" + name
+    let sum = if (arch == "arm64") { envtestArm64 } else { envtestAmd64 }
+    container
+      .from(goImage)
+      .withMountedFile("/in/" + name, http(url: url, checksum: sum))
+      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/" + name + " -C /out --strip-components=2"])
+      .directory("/out")
+  }
+
+  """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot)."""
+  let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
+
+  """The manager binary for the engine's platform: the Dockerfile builder stage
+  (`CGO_ENABLED=0 go build -o manager cmd/main.go`) on the pinned base, with shared Go caches."""
+  pub manager(ws: Workspace!): File! {
+    let src = ws.directory(".", include: ["go.mod", "go.sum", "cmd/**/*.go", "api/**/*.go", "internal/**/*.go"])
+    base
+      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-gomod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-gobuild"))
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withDirectory("/workspace", src)
+      .withWorkdir("/workspace")
+      .withExec(["go", "build", "-trimpath", "-o", "/out/manager", "./cmd"])
+      .file("/out/manager")
+  }
+
+  """The controller image: replaces `make docker-build` with no Docker daemon. Publish with
+  `dagger call kubebuilder image publish --address <ref>`."""
+  pub image(ws: Workspace!): Container! {
+    container
+      .from(runtimeImage)
+      .withFile("/manager", manager(ws))
+      .withUser("65532:65532")
+      .withEntrypoint(["/manager"])
+  }
+
+  """The Go base for dagger.io/go: wire with `base = "dag://kubebuilder/base"`."""
+  pub base: Container! {
+    container
+      .from(goImage)
+      .withFile("/usr/local/bin/controller-gen", controllerGen)
+      .withDirectory("/usr/local/kubebuilder/bin", envtestAssets)
+      .withEnvVariable("KUBEBUILDER_ASSETS", "/usr/local/kubebuilder/bin")
+  }
+}

@@ -1,0 +1,28 @@
+# Dagger workspace configuration
+# Install modules with: dagger module install <module>
+# Example:
+#   dagger module install dagger.io/linux/wolfi
+
+[modules]
+
+[modules.go]
+source = "dagger.io/go"
+
+# Run every Go container on the kubebuilder base: pinned Go + controller-gen + envtest assets.
+# config/ is mounted so envtest can load the CRDs and controller-gen can write manifests into it.
+[modules.go.settings]
+base = "dag://kubebuilder/base"
+includeExtraFiles = ["hack/boilerplate.go.txt", "config/**"]
+
+[modules.dang-sdk]
+source = "github.com/dagger/dang-sdk"
+
+[sdks.dang]
+module = "dang-sdk"
+
+[modules.kubebuilder]
+source = ".dagger/modules/kubebuilder"
+
+[sdks.dang.scopes.".dagger/modules/kubebuilder"]
+is-module = true
+name = "kubebuilder"
