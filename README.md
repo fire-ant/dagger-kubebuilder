@@ -33,6 +33,10 @@ dagger version                                     # v1.0.0-beta.30
 Editors and other non-interactive tools that don't load your shell rc can use mise's shims instead
 (`mise activate --shims`). `mise exec -- dagger ...` keeps working everywhere without activation.
 
+Activation is the one step `mise.toml` cannot do for you: mise only applies a directory's tools and `[env]` on
+`cd` once your shell runs its hook. From then on, entering the repo also sets `DAGGER_ENGINE` to this repository's
+own engine (see [Development](#development)). Check with `mise env | grep DAGGER_ENGINE`.
+
 [`mise.toml`](mise.toml) pins:
 
 | Tool | Version | Used by |
@@ -128,9 +132,13 @@ without a `dagger generate -y` is caught. The e2e pushes the image to an in-engi
 as a Dagger service, applies the installer, waits for the manager and applies the sample `Widget`; nothing
 touches your kube context. `make run` against your own cluster and debugger sessions stay on the host by design.
 
-Only one Dagger CLI version can own the default engine container: starting a different version removes the
-other's `dagger-engine-*` container. If another project on the same machine uses another Dagger version, run
-this one against a separately named engine with `DAGGER_ENGINE=container://<name>`.
+This repository runs on its own Dagger engine. A Dagger CLI that starts the default engine removes every
+other `dagger-engine-*` container, so two projects on different Dagger versions keep killing each other's engine
+mid-run. `mise.toml` therefore sets `DAGGER_ENGINE` to an engine named `dagger-kubebuilder-engine-v<version>`,
+which the CLI provisions on first use and other versions never remove. It applies wherever mise does (an
+activated shell, `mise exec`, `mise run`); unset it (`DAGGER_ENGINE= dagger ...`) to use the default engine.
+After a Dagger bump, remove the previous engine: `docker rm -f dagger-kubebuilder-engine-v<old>` and
+`docker volume rm dagger-kubebuilder-engine-v<old>`.
 
 ## CI
 
