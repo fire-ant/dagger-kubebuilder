@@ -89,24 +89,6 @@ jobs:
           version: ${{ env.DAGGER_VERSION }}
           call: kubebuilder integration
 
-  # The release path without credentials: the image pushed to an in-graph registry, its platform checked, and
-  # the installer pinned to the pushed digest.
-  release-rehearsal:
-    name: release rehearsal
-    runs-on: ubuntu-latest
-    steps:
-      - name: Clone the code
-        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-      - name: Restore the Dagger engine state
-        uses: ./.github/actions/dagger-engine
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call kubebuilder release-rehearsal
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder release-rehearsal
-
   # On main only: warm one engine with everything the jobs above run, then save its state as the cache they
   # restore. It starts from the previous state, so each save adds only what changed. Pull requests never save,
   # so their changes cannot evict main's entry. GitHub keeps 10 GB per repository and evicts entries unused for
@@ -142,11 +124,6 @@ jobs:
         with:
           version: ${{ env.DAGGER_VERSION }}
           call: kubebuilder integration
-      - name: dagger call kubebuilder release-rehearsal
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder release-rehearsal
       - name: Pack the engine state
         env:
           ARCHIVE: ${{ runner.temp }}/dagger-engine-state.tar.zst

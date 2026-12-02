@@ -192,7 +192,7 @@ replaces, for readers coming from kubebuilder's docs.
 | Run the controller on your host | `mise run run` | `make run` |
 | End-to-end test on k3s | `dagger call kubebuilder e2e` | `make test-e2e` (kind) |
 | Integration tests (Chainsaw) on k3s | `dagger call kubebuilder integration` | |
-| Rehearse the release (no credentials) | `dagger call kubebuilder release-rehearsal` | |
+| Rehearse the release locally (no credentials) | `dagger call kubebuilder release-rehearsal` | |
 | Release | push a `v<semver>` tag (see [Releasing](#releasing)) | |
 
 `dagger check` fails when generated files are out of date, so a changed API type or `+kubebuilder:rbac` marker
@@ -228,9 +228,9 @@ just enough behaviour for each layer to exercise; a real controller replaces it 
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs five jobs with the
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs with the
 [Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check`, and
-`dagger call kubebuilder` `test`, `e2e`, `integration` and `release-rehearsal`; on `main` an `engine cache` job
+`dagger call kubebuilder` `test`, `e2e` and `integration`; on `main` an `engine cache` job
 also refreshes the cached engine state the others start from ([CI speed](#ci-speed)). `DAGGER_VERSION` must match
 the `dagger` pin in `mise.toml`. No Go, kind or mise setup steps are needed on the runner: the toolchains read
 `mise.toml` from the checkout.
@@ -274,9 +274,9 @@ git tag v0.1.0 && git push origin v0.1.0
 3. creates the GitHub release for the tag with generated notes and `install.yaml` attached.
 
 Users then install with `kubectl apply -f https://github.com/<owner>/<repo>/releases/download/<tag>/install.yaml`.
-The release rehearsal in CI builds the image, pushes it to an in-graph registry with crane and renders the
-digest-pinned installer on every pull request; the GHCR push itself (`Container.publish` with credentials) and
-step 3 run only on a real tag. In a private repository the GHCR package is private too.
+The release runs only on a tag; pull requests do not rehearse it. To try steps 1 and 2 without credentials,
+`dagger call kubebuilder release-rehearsal` pushes the image to an in-graph registry with crane and renders the
+digest-pinned installer. In a private repository the GHCR package is private too.
 
 **Multi-arch.** `--env multiarch` (or `--env amd64` / `--env arm64`, env overlays in [`dagger.toml`](dagger.toml);
 `KUBEBUILDER_PLATFORM` with the mise dev layer) cross-compiles the manager with `dagger.io/go`, with no QEMU or
