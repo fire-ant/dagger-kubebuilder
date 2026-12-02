@@ -31,3 +31,4 @@ go.work
 
 # Local Dagger setting overrides (defaults_from_dotenv); shared versions belong in mise.toml
 .env
+mise.local.toml

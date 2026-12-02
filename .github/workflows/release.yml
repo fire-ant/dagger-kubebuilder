@@ -1,7 +1,8 @@
 name: Release
 
 # Push a v<semver> tag (git tag v0.1.0 && git push origin v0.1.0) to release it: the full CI runs first, then
-# `kubebuilder release` publishes the linux/amd64 + linux/arm64 image to GHCR, renders install.yaml pinned to
+# `kubebuilder release` publishes the image for the runner's platform (linux/amd64) to GHCR (add `--env multiarch`
+# to the dagger flags for linux/amd64 + linux/arm64), renders install.yaml pinned to
 # the pushed digest, and creates the GitHub release with install.yaml attached.
 on:
   push:

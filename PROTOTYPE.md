@@ -14,7 +14,7 @@ upstream `dagger.io/go` modules wherever they cover a step.
 | `.dagger/toolchains/{golang,controller-gen,envtest,kustomize,k3s,gh,chainsaw}` | One tool each: a `version` setting resolved setting > mise.toml > default, defaults pinned by digest/sha256, other versions checked against the publisher's checksum file. envtest, k3s and controller-gen each check their Kubernetes minor against go.mod |
 | `.dagger/toolchains/mise-pin` | The shared in-graph mise.toml and go.mod reader (a dependency of the toolchains); raises on pins it cannot read |
 | `.dagger/modules/kubebuilder-env` | The Go base, composed from the wired `golang`, `controller-gen` and `envtest` toolchains; pins nothing |
-| `.dagger/modules/kubebuilder` | `image`, `images`, `installer`, `publish`, `e2e`, `release-rehearsal`, `release`, with the managers (engine platform, linux/amd64, linux/arm64), Go base, kustomize, k3s and gh wired in; the runtime, registry and crane images by digest |
+| `.dagger/modules/kubebuilder` | `image`, `images`, `installer`, `publish`, `e2e`, `release-rehearsal`, `release`, with the managers (engine platform; linux/amd64 and linux/arm64 under `--env multiarch`), Go base, kustomize, k3s and gh wired in; the runtime, registry and crane images by digest |
 | `generate.go` | `make generate` and `make manifests` as root `//go:generate controller-gen ... paths=./...` directives |
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
 | `.github/workflows/ci.yml` | `dagger check`, `dagger call kubebuilder e2e` and `dagger call kubebuilder release-rehearsal` through `dagger/dagger-for-github` |
@@ -38,7 +38,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | `fmt`, `vet` | covered by golangci-lint's `govet` linter and `gofmt`/`goimports` formatters | Passes (reports, does not rewrite) |
 | `build` | `dagger call go modules packages binary --go-module=. export --path=bin/` | Works (binary named `cmd` after the package) |
 | `docker-build` | `dagger call kubebuilder image` | Ships the `dagger.io/go` binary on distroless nonroot; `/manager --help` runs, so it is static |
-| `docker-buildx` | `dagger call kubebuilder images` / `publish --address=...` | linux/amd64 + linux/arm64 cross-compiled by `dagger.io/go` (`platforms` collection, one `dag://` link per platform), each on that platform's distroless base; no QEMU or buildx. Verified by the rehearsal: one index, each platform's image config has its architecture |
+| `docker-buildx` | `dagger --env multiarch call kubebuilder images` / `publish --address=...` | linux/amd64 + linux/arm64 cross-compiled by `dagger.io/go` (`platforms` collection, one `dag://` link per platform), each on that platform's distroless base; no QEMU or buildx. Opt-in: CI builds and publishes the runner's platform only. Verified by the rehearsal: one index, each platform's image config has its architecture |
 | `docker-push` | `dagger call kubebuilder publish --address=...` | `Container.publish` with the platform variants; returns `ref@digest`. Exercised against GHCR only by a real release |
 | `build-installer` | `dagger call kubebuilder installer --img=...` | Byte-identical to `make build-installer IMG=...`; accepts `repo:tag@sha256:...`; does not edit `config/manager/kustomization.yaml` |
 | `test-e2e` (kind) | `dagger call kubebuilder e2e` | Runs the scaffolded Go suite on k3s 1.34: 3/3 specs (manager running under restricted PSS, metrics endpoint serving to an authorised client, sample `Widget` round-trip) |
@@ -58,7 +58,12 @@ Added since: Chainsaw integration tests (`kubebuilder integration`), sharing the
 
 Remaining, by design or by a Dagger limitation:
 
-- **The release has not run against GitHub yet.** The rehearsal covers the multi-platform push and the digest-pinned
+- **Wired settings are built eagerly.** Constructing a module builds every wired setting, whichever function runs,
+  so heavy optional inputs (the cross-compiled managers) live in the `multiarch` env overlay. Measured cold: wiring
+  them by default added about 80s locally to every kubebuilder call, more on a 2-core runner.
+- **CI builds cold.** GitHub-hosted runners start with an empty engine; caching across jobs needs Dagger Cloud or a
+  persistent engine (README, "CI speed").
+- **The release has not run against GitHub yet.** The rehearsal covers the image push and the digest-pinned
   installer, and `release` rejects a non-semver version before pushing, but the GHCR push with `GITHUB_TOKEN` and
   `gh release create` run only when the first `v*` tag is pushed.
 - **No SBOM, provenance or signing.** cosign keyless signing (GitHub OIDC) and a syft SBOM fit as two more mise-pinned

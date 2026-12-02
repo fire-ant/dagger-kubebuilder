@@ -12,6 +12,7 @@
 ["","git-sha",["github.com/dagger/dang-sdk","refs/tags/v1.0.1"],"6dde4a9ca2cb598bf281ba36778d2428ad53aa48"]
 ["","git-sha",["github.com/dagger/go","refs/tags/v0.5.0"],"262b66dc9683ed6c2bcd55a8f5b85eff62b1c152"]
 ["","git-sha",["github.com/dagger/sdk-helpers","refs/tags/v1.0.13"],"7472f0a11f0e7adfbe3241bf5275c85d0afec378"]
+["","oci-sha",["docker.io/library/alpine:3.22"],"sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"]
 ["","oci-sha",["docker.io/library/alpine:3.22.1"],"sha256:4bcff63911fcb4448bd4fdacec207030997caf25e9bea4045fa6c8c44de311d1"]
 ["","oci-sha",["docker.io/library/golang:1.24-alpine"],"sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"]
 ["","vanity-url",["https://dagger.io/go"],"https://github.com/dagger/go"]

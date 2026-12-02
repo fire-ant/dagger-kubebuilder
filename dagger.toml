@@ -64,12 +64,10 @@ envtest = "dag://envtest/assets"
 [modules.kubebuilder]
 source = ".dagger/modules/kubebuilder"
 
-# The images, installer, e2e and release consume dagger.io/go's builds of the cmd package: one for the engine's
-# platform (image, e2e) and one per release platform, cross-compiled (images, publish, release).
+# The images, installer, e2e and release consume dagger.io/go's build of the cmd package for the engine's platform:
+# in CI that is the runner's, so CI builds and publishes natively. Cross-compiled managers are in [env.multiarch].
 [modules.kubebuilder.settings]
 manager = "dag://go/modules/packages/binary?go-module=.&go-package=cmd"
-managerLinuxAmd64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/amd64"
-managerLinuxArm64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/arm64"
 goBase = "dag://kubebuilder-env/base"
 kustomize = "dag://kustomize/binary"
 k3s = "dag://k3s/container"
@@ -130,3 +128,21 @@ name = "gh"
 [sdks.dang.scopes.".dagger/toolchains/mise-pin"]
 is-module = true
 name = "mise-pin"
+
+# --- Environments ---------------------------------------------------------------------------------------------
+
+# Target platforms for the controller image: `dagger --env <name> call kubebuilder images|publish|release|
+# release-rehearsal`, or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "mise"). Without one, images are
+# for the engine's own platform: amd64 on CI runners and Intel machines, arm64 on Apple silicon. The cross-compiled
+# managers are opt-in because a module builds every wired setting whenever it is constructed, whichever function is
+# called, so wiring them by default added two full Go builds to every kubebuilder call, e2e included. Tests run
+# natively under every env. Add a platform with a setting here and in the kubebuilder module.
+[env.amd64.modules.kubebuilder.settings]
+managerLinuxAmd64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/amd64"
+
+[env.arm64.modules.kubebuilder.settings]
+managerLinuxArm64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/arm64"
+
+[env.multiarch.modules.kubebuilder.settings]
+managerLinuxAmd64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/amd64"
+managerLinuxArm64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/arm64"
