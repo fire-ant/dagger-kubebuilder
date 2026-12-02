@@ -27,4 +27,10 @@ type K3s {
     let v = resolved(ws)[0] ?? ""
     Dagger.container.from(if (v == defaultVersion) { defaultImage } else { "rancher/k3s:" + v })
   }
+
+  """The e2e cluster runs the Kubernetes minor go.mod's k8s.io modules are built for."""
+  pub matchesGoMod(ws: Workspace!): Void @check {
+    let v = resolved(ws)[0] ?? ""
+    misePin.assertKubeMinor(ws, tool: "k3s", version: v, minor: v.trimPrefix("v").split(".")[1] ?? "")
+  }
 }

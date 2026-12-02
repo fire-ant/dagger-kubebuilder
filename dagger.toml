@@ -45,6 +45,9 @@ source = ".dagger/toolchains/kustomize"
 [modules.k3s]
 source = ".dagger/toolchains/k3s"
 
+[modules.gh]
+source = ".dagger/toolchains/gh"
+
 # --- Composition: the tools wired into the Go base and the controller's artifacts ------------------------
 
 [modules.kubebuilder-env]
@@ -58,11 +61,16 @@ envtest = "dag://envtest/assets"
 [modules.kubebuilder]
 source = ".dagger/modules/kubebuilder"
 
-# The manager image, installer and e2e consume dagger.io/go's build of the cmd package.
+# The images, installer, e2e and release consume dagger.io/go's builds of the cmd package: one for the engine's
+# platform (image, e2e) and one per release platform, cross-compiled (images, publish, release).
 [modules.kubebuilder.settings]
 manager = "dag://go/modules/packages/binary?go-module=.&go-package=cmd"
+managerLinuxAmd64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/amd64"
+managerLinuxArm64 = "dag://go/modules/packages/platforms/binary?go-module=.&go-package=cmd&go-platform=linux/arm64"
+goBase = "dag://kubebuilder-env/base"
 kustomize = "dag://kustomize/binary"
 k3s = "dag://k3s/container"
+gh = "dag://gh/binary"
 
 # --- Dang SDK -------------------------------------------------------------------------------------------
 
@@ -104,6 +112,11 @@ name = "kustomize"
 clients = ["./.dagger/toolchains/mise-pin"]
 is-module = true
 name = "k3s"
+
+[sdks.dang.scopes.".dagger/toolchains/gh"]
+clients = ["./.dagger/toolchains/mise-pin"]
+is-module = true
+name = "gh"
 
 [sdks.dang.scopes.".dagger/toolchains/mise-pin"]
 is-module = true

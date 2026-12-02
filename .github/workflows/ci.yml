@@ -4,6 +4,8 @@ on:
   push:
     branches: [main]
   pull_request:
+  # release.yml runs this workflow before it publishes anything.
+  workflow_call:
 
 permissions:
   contents: read
@@ -24,7 +26,7 @@ jobs:
           version: v1.0.0-beta.30
           verb: check
 
-  # The controller image and installer deployed to an ephemeral k3s cluster inside the engine.
+  # The scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster inside the engine.
   e2e:
     name: e2e (k3s)
     runs-on: ubuntu-latest
@@ -37,3 +39,18 @@ jobs:
         with:
           version: v1.0.0-beta.30
           call: kubebuilder e2e
+
+  # The release path without credentials: both platforms cross-built and pushed to an in-graph registry as
+  # one index, each platform's architecture checked, the installer pinned to the pushed digest.
+  release-rehearsal:
+    name: release rehearsal
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: dagger call kubebuilder release-rehearsal
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: v1.0.0-beta.30
+          call: kubebuilder release-rehearsal

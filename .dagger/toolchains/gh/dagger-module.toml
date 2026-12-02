@@ -1,0 +1,9 @@
+name = "gh"
+engineVersion = "v1.0.0-beta.30"
+
+[runtime]
+source = "dang"
+
+[[dependencies]]
+name = "mise-pin"
+source = "../mise-pin"

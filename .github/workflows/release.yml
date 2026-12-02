@@ -1,0 +1,46 @@
+name: Release
+
+# Push a v<semver> tag (git tag v0.1.0 && git push origin v0.1.0) to release it: the full CI runs first, then
+# `kubebuilder release` publishes the linux/amd64 + linux/arm64 image to GHCR, renders install.yaml pinned to
+# the pushed digest, and creates the GitHub release with install.yaml attached.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci.yml
+
+  release:
+    name: release
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # create the GitHub release
+      packages: write # push to ghcr.io
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: dagger call kubebuilder release
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          version: v1.0.0-beta.30
+          call: >-
+            kubebuilder release
+            --version=${{ github.ref_name }}
+            --repository=ghcr.io/${{ github.repository }}
+            --username=${{ github.actor }}
+            --github-repository=${{ github.repository }}
+            --password=env://GITHUB_TOKEN
+            --github-token=env://GITHUB_TOKEN
