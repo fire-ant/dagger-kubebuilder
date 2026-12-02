@@ -48,6 +48,9 @@ source = ".dagger/toolchains/k3s"
 [modules.gh]
 source = ".dagger/toolchains/gh"
 
+[modules.chainsaw]
+source = ".dagger/toolchains/chainsaw"
+
 # --- Composition: the tools wired into the Go base and the controller's artifacts ------------------------
 
 [modules.kubebuilder-env]
@@ -71,6 +74,7 @@ goBase = "dag://kubebuilder-env/base"
 kustomize = "dag://kustomize/binary"
 k3s = "dag://k3s/container"
 gh = "dag://gh/binary"
+chainsaw = "dag://chainsaw/binary"
 
 # --- Dang SDK -------------------------------------------------------------------------------------------
 
@@ -112,6 +116,11 @@ name = "kustomize"
 clients = ["./.dagger/toolchains/mise-pin"]
 is-module = true
 name = "k3s"
+
+[sdks.dang.scopes.".dagger/toolchains/chainsaw"]
+clients = ["./.dagger/toolchains/mise-pin"]
+is-module = true
+name = "chainsaw"
 
 [sdks.dang.scopes.".dagger/toolchains/gh"]
 clients = ["./.dagger/toolchains/mise-pin"]

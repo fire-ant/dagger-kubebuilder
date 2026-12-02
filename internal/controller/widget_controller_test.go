@@ -21,7 +21,9 @@ import (
 
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
@@ -41,6 +43,7 @@ var _ = Describe("Widget Controller", func() {
 			Namespace: "default", // TODO(user):Modify as needed
 		}
 		widget := &demov1alpha1.Widget{}
+		foo := "bar"
 
 		BeforeEach(func() {
 			By("creating the custom resource for the Kind Widget")
@@ -51,7 +54,7 @@ var _ = Describe("Widget Controller", func() {
 						Name:      resourceName,
 						Namespace: "default",
 					},
-					// TODO(user): Specify other spec details if needed.
+					Spec: demov1alpha1.WidgetSpec{Foo: &foo},
 				}
 				Expect(k8sClient.Create(ctx, resource)).To(Succeed())
 			}
@@ -77,8 +80,20 @@ var _ = Describe("Widget Controller", func() {
 				NamespacedName: typeNamespacedName,
 			})
 			Expect(err).NotTo(HaveOccurred())
-			// TODO(user): Add more specific assertions depending on your controller's reconciliation logic.
-			// Example: If you expect a certain status condition after reconciliation, verify it here.
+
+			By("owning a ConfigMap that mirrors spec.foo")
+			Expect(k8sClient.Get(ctx, typeNamespacedName, widget)).To(Succeed())
+			cm := &corev1.ConfigMap{}
+			Expect(k8sClient.Get(ctx, typeNamespacedName, cm)).To(Succeed())
+			Expect(cm.Data).To(HaveKeyWithValue("foo", "bar"))
+			Expect(metav1.IsControlledBy(cm, widget)).To(BeTrue())
+
+			By("reporting Available for the current generation")
+			Expect(k8sClient.Get(ctx, typeNamespacedName, widget)).To(Succeed())
+			cond := meta.FindStatusCondition(widget.Status.Conditions, ConditionAvailable)
+			Expect(cond).NotTo(BeNil())
+			Expect(cond.Status).To(Equal(metav1.ConditionTrue))
+			Expect(cond.ObservedGeneration).To(Equal(widget.Generation))
 		})
 	})
 })

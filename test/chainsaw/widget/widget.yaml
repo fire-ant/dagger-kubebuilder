@@ -1,0 +1,6 @@
+apiVersion: demo.example.com/v1alpha1
+kind: Widget
+metadata:
+  name: widget-sample
+spec:
+  foo: bar
