@@ -16,5 +16,6 @@ dcheck = "dagger check"
 dgen = "dagger generate -y"
 # Deploy the controller to an ephemeral k3s cluster inside the engine.
 de2e = "dagger call kubebuilder e2e"
+dint = "dagger call kubebuilder integration"
 # Each toolchain's resolved version and where it came from (setting, mise.toml or default).
-dversions = "for t in golang controller-gen envtest kustomize k3s gh; do printf '%-15s ' $t; dagger call $t resolved-version; done"
+dversions = "for t in golang controller-gen envtest kustomize k3s gh chainsaw; do printf '%-15s ' $t; dagger call $t resolved-version; done"

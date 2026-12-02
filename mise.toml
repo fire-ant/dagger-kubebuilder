@@ -20,6 +20,8 @@ go = "1.24"
 kustomize = "5.7.1"
 # Read by .dagger/toolchains/gh (creates the GitHub release).
 gh = "2.104.0"
+# Read by .dagger/toolchains/chainsaw (integration tests); mise has it only through aqua.
+"aqua:kyverno/chainsaw" = "0.2.15"
 
 # The Dagger 1.0 beta CLI (vars.dagger below). dagger.io/go needs at least beta.26.
 [tools."http:dagger"]
