@@ -168,8 +168,8 @@ without a `dagger generate -y` is caught. The e2e pushes the image to an in-engi
 as a Dagger service and runs kubebuilder's own Go e2e suite ([`test/e2e`](test/e2e)) against it: the manager
 runs under the restricted Pod Security profile, the metrics endpoint serves to an authorised client, and the
 sample `Widget` round-trips. The suite applies the rendered installer instead of `make deploy`, through two
-environment variables (`E2E_IMAGE`, `E2E_INSTALLER`); without them it still runs the kind path, so `make
-test-e2e` is unchanged. Nothing touches your kube context. `make run`, `make install`/`deploy` against your own
+environment variables (`E2E_IMAGE`, `E2E_INSTALLER`); without them it runs the kind path as before, plus the
+sample-`Widget` spec (`make test-e2e` has not been re-run since). Nothing touches your kube context. `make run`, `make install`/`deploy` against your own
 cluster and debugger sessions stay on the host by design: they act on your kube context, which the engine
 cannot reach for a local kind cluster.
 
@@ -206,7 +206,9 @@ git tag v0.1.0 && git push origin v0.1.0
 3. creates the GitHub release for the tag with generated notes and `install.yaml` attached.
 
 Users then install with `kubectl apply -f https://github.com/<owner>/<repo>/releases/download/<tag>/install.yaml`.
-The release rehearsal in CI runs steps 1 and 2 against an in-graph registry on every pull request. To release
+The release rehearsal in CI builds both platforms, pushes them to an in-graph registry with crane and renders
+the digest-pinned installer on every pull request; the GHCR push itself (`Container.publish` with credentials)
+and step 3 run only on a real tag. To release
 by hand, pass your own credentials: `dagger call kubebuilder release --version=v0.1.0 --password=env://GHCR_TOKEN
 --github-token=env://GH_TOKEN`. In a private repository the GHCR package is private too.
 

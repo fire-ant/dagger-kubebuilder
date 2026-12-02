@@ -19,7 +19,7 @@ upstream `dagger.io/go` modules wherever they cover a step.
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
 | `.github/workflows/ci.yml` | `dagger check`, `dagger call kubebuilder e2e` and `dagger call kubebuilder release-rehearsal` through `dagger/dagger-for-github` |
 | `.github/workflows/release.yml` | On a `v*` tag: all of ci.yml, then `dagger call kubebuilder release` (GHCR + GitHub release) |
-| `test/e2e` | kubebuilder's scaffolded Go e2e suite, with two env-gated hooks (`E2E_IMAGE`, `E2E_INSTALLER`) so it runs against a prebuilt image and installer; unset, it runs the kind path as scaffolded |
+| `test/e2e` | kubebuilder's scaffolded Go e2e suite, with two env-gated hooks (`E2E_IMAGE`, `E2E_INSTALLER`) so it runs against a prebuilt image and installer; unset, it runs the kind path (plus the new sample-Widget spec); `make test-e2e` has not been re-run since |
 
 `kubebuilder-env` is separate from `kubebuilder` because a module cannot both supply the go module's `base` and
 consume the go module's build: Dagger rejects that wiring as a recursive call.
@@ -61,7 +61,8 @@ Remaining, by design or by a Dagger limitation:
 - **The in-graph registries use crane, not `Container.publish`.** The engine performs `publish` itself: it cannot
   resolve a Dagger service's hostname and requires HTTPS (verified: `lookup <service>: no such host`). The e2e and
   the rehearsal therefore push an OCI tarball with crane from inside a container; `publish` and `release` use
-  `Container.publish`. The rehearsal pushes the same index digest `publish` would.
+  `Container.publish`. The index the rehearsal pushes has the digest of the index Dagger built, but the
+  `withRegistryAuth` + `publish` path itself is exercised only by a real release.
 - **The e2e suite still installs nothing from cert-manager.** `CERT_MANAGER_INSTALL_SKIP=true` is set because
   `config/default` has no webhooks or certificates. Scaffold a webhook and the e2e needs cert-manager in k3s.
 - **`dagger.io/go` cannot hand over several platforms through one link.** `platforms/binary` with two `go-platform`

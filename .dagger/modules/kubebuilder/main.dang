@@ -152,7 +152,8 @@ type Kubebuilder {
 
   """The release against an in-graph registry instead of a real one: push `images` as one index, check that the
   index holds every platform and that each platform's image config has its architecture, and render the
-  installer pinned to the pushed digest. Proves the release path without credentials; CI runs it on every pull
+  installer pinned to the pushed digest. Covers the build and the installer without credentials (the push is
+  crane's, not Container.publish's); CI runs it on every pull
   request."""
   pub releaseRehearsal(ws: Workspace!): String! {
     let ref = "registry:5000/dagger-kubebuilder:rehearsal"
