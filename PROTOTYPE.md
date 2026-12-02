@@ -11,7 +11,7 @@ upstream `dagger.io/go` modules wherever they cover a step.
 |---|---|
 | `mise.toml` | Pins the Dagger CLI (v1.0.0-beta.30), kubebuilder, Go, controller-gen and kustomize for the host; the Dagger toolchains read the same pins in-graph |
 | `dagger.toml` / `dagger.lock` | Installs the upstream Go modules (v0.5.0), the toolchains and the two composition modules, and wires them together (`go.base`, `kubebuilder-env.*`, `kubebuilder.*`); `defaults_from_dotenv` enables `.env` overrides |
-| `.dagger/toolchains/{golang,controller-gen,envtest,kustomize,k3s,gh}` | One tool each: a `version` setting resolved setting > mise.toml > default, defaults pinned by digest/sha256, other versions checked against the publisher's checksum file. envtest, k3s and controller-gen each check their Kubernetes minor against go.mod |
+| `.dagger/toolchains/{golang,controller-gen,envtest,kustomize,k3s,gh,chainsaw}` | One tool each: a `version` setting resolved setting > mise.toml > default, defaults pinned by digest/sha256, other versions checked against the publisher's checksum file. envtest, k3s and controller-gen each check their Kubernetes minor against go.mod |
 | `.dagger/toolchains/mise-pin` | The shared in-graph mise.toml and go.mod reader (a dependency of the toolchains); raises on pins it cannot read |
 | `.dagger/modules/kubebuilder-env` | The Go base, composed from the wired `golang`, `controller-gen` and `envtest` toolchains; pins nothing |
 | `.dagger/modules/kubebuilder` | `image`, `images`, `installer`, `publish`, `e2e`, `release-rehearsal`, `release`, with the managers (engine platform, linux/amd64, linux/arm64), Go base, kustomize, k3s and gh wired in; the runtime, registry and crane images by digest |
@@ -19,6 +19,8 @@ upstream `dagger.io/go` modules wherever they cover a step.
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
 | `.github/workflows/ci.yml` | `dagger check`, `dagger call kubebuilder e2e` and `dagger call kubebuilder release-rehearsal` through `dagger/dagger-for-github` |
 | `.github/workflows/release.yml` | On a `v*` tag: all of ci.yml, then `dagger call kubebuilder release` (GHCR + GitHub release) |
+| `test/chainsaw` | Chainsaw integration tests: the manager is available; a Widget's create, update, drift repair and deletion |
+| `internal/controller` | A deliberately minimal reconciler (owned ConfigMap mirroring `spec.foo`, `Available` condition) so every test layer has behaviour to check; not a goal in itself |
 | `test/e2e` | kubebuilder's scaffolded Go e2e suite, with two env-gated hooks (`E2E_IMAGE`, `E2E_INSTALLER`) so it runs against a prebuilt image and installer; unset, it runs the kind path (plus the new sample-Widget spec); `make test-e2e` has not been re-run since |
 
 `kubebuilder-env` is separate from `kubebuilder` because a module cannot both supply the go module's `base` and
@@ -40,6 +42,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | `docker-push` | `dagger call kubebuilder publish --address=...` | `Container.publish` with the platform variants; returns `ref@digest`. Exercised against GHCR only by a real release |
 | `build-installer` | `dagger call kubebuilder installer --img=...` | Byte-identical to `make build-installer IMG=...`; accepts `repo:tag@sha256:...`; does not edit `config/manager/kustomization.yaml` |
 | `test-e2e` (kind) | `dagger call kubebuilder e2e` | Runs the scaffolded Go suite on k3s 1.34: 3/3 specs (manager running under restricted PSS, metrics endpoint serving to an authorised client, sample `Widget` round-trip) |
+| (none) | `dagger call kubebuilder integration` | Passes: 2 Chainsaw tests on k3s (manager available; Widget create, update, drift repair, delete + GC). Verified to fail on a wrong assertion |
 | (none) | `dagger call kubebuilder release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry; in CI on every PR |
 | (none) | `release.yml` → `dagger call kubebuilder release` | Publish to GHCR, installer pinned to the pushed digest, GitHub release with `install.yaml` (via the `gh` toolchain). Version guard verified; not yet run against GitHub (no tag pushed) |
 | (none: version drift) | `dagger check` → `{envtest,k3s,controller-gen}/matches-go-mod` | Fails when a tool's Kubernetes minor differs from go.mod's `k8s.io` modules; verified with 1.33 overrides of all three |
@@ -50,6 +53,8 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 
 Closed in this round: multi-arch publish (`docker-buildx`), a release, the kind-based Go suite (now run on k3s),
 and the Kubernetes version coupling between go.mod, envtest, k3s and controller-gen.
+
+Added since: Chainsaw integration tests (`kubebuilder integration`), sharing the e2e's cluster setup.
 
 Remaining, by design or by a Dagger limitation:
 

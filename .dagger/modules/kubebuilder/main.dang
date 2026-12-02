@@ -3,8 +3,8 @@ kubebuilder: the controller's artifacts, its end-to-end test and its release, re
 docker-build, docker-buildx, docker-push, build-installer and test-e2e targets.
 
 Its inputs are wired settings: the manager binaries are dagger.io/go's builds of the `cmd` package (one link for
-the engine's platform, one per release platform), so there is one build path; the Go base, kustomize, k3s and gh
-come from their modules, which resolve their own versions.
+the engine's platform, one per release platform), so there is one build path; the Go base, kustomize, k3s, gh and
+chainsaw come from their modules, which resolve their own versions.
 
   - `image`             the distroless controller image (Dockerfile final stage) for the engine's platform;
   - `images`            the same for every release platform, cross-compiled: no QEMU, no buildx;
@@ -12,6 +12,8 @@ come from their modules, which resolve their own versions.
   - `publish`           push `images` as one multi-platform image; returns the pushed reference with its digest;
   - `e2e`               the scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster, with the image
                         served from an in-graph registry: no kind, no docker, no host kubeconfig;
+  - `integration`       the Chainsaw tests in test/chainsaw against the same kind of cluster, with the
+                        installer applied: declarative, black-box tests a project adds as YAML;
   - `release-rehearsal` the release against an in-graph registry: both platforms pushed, the index and each
                         platform's architecture checked, the installer pinned to the pushed digest;
   - `release`           publish the image, render the installer pinned to its digest, and create the GitHub
@@ -38,6 +40,9 @@ type Kubebuilder {
 
   """The GitHub CLI for release: `dag://gh/binary` (the gh toolchain resolves its version)."""
   gh: File!
+
+  """Chainsaw for integration: `dag://chainsaw/binary` (the chainsaw toolchain resolves its version)."""
+  chainsaw: File!
 
   """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot), a multi-platform index."""
   let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
@@ -102,12 +107,11 @@ type Kubebuilder {
     base.publish(address: address, platformVariants: images)
   }
 
-  """End-to-end test: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s cluster.
-  The image is pushed to an in-graph registry the cluster pulls from, and the suite applies the rendered
-  installer (E2E_IMAGE, E2E_INSTALLER) instead of building with docker and loading into Kind. Not a @check, so
-  `dagger check` stays fast; run it with `dagger call kubebuilder e2e`."""
-  pub e2e(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let run = UUID.v4
+  """`client` connected to an ephemeral k3s cluster that can pull this build's image: the image is pushed to an
+  in-graph registry k3s mirrors, the cluster's kubectl is on PATH, the rendered installer is at $E2E_INSTALLER
+  (image $E2E_IMAGE), and /e2e/cluster.sh waits for the cluster and writes $KUBECONFIG. Nothing is installed
+  yet; the caller decides how. `run` keys the per-run state, so runs never share a cluster."""
+  let withCluster(ws: Workspace!, client: Container!, run: String!): Container! {
     let ref = "registry:5000/dagger-kubebuilder:e2e"
     # The server writes its admin kubeconfig here; the client reads it. Keyed per run, so no state leaks.
     let kube = cacheVolume("kubebuilder-e2e-kube-" + run)
@@ -131,23 +135,55 @@ type Kubebuilder {
       .withEnvVariable("PUSHED", pushed)
       .withExposedPort(6443)
       .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
-    goBase
+    client
       # k3s is a multi-call binary: named kubectl, it is the cluster's own kubectl.
       .withFile("/usr/local/bin/kubectl", k3s.file("/bin/k3s"))
+      .withServiceBinding("k3s", server)
+      .withMountedCache("/kube", kube)
+      .withFile("/e2e/install.yaml", installer(ws, img: ref))
+      .withNewFile("/e2e/cluster.sh", clusterScript, permissions: 493)
+      .withEnvVariable("E2E_IMAGE", ref)
+      .withEnvVariable("E2E_INSTALLER", "/e2e/install.yaml")
+      .withEnvVariable("KUBECONFIG", "/tmp/kubeconfig")
+      .withEnvVariable("RUN", run)
+  }
+
+  """End-to-end test: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s cluster.
+  The suite applies the rendered installer (E2E_IMAGE, E2E_INSTALLER) instead of building with docker and
+  loading into Kind. Not a @check, so `dagger check` stays fast; run it with `dagger call kubebuilder e2e`."""
+  pub e2e(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let client = goBase
       .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-e2e-gomod"))
       .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-e2e-gobuild"))
       .withDirectory("/src", ws.directory(".", include: ["go.mod", "go.sum", "**/*.go", "config/**", "hack/**"]))
       .withWorkdir("/src")
-      .withServiceBinding("k3s", server)
-      .withMountedCache("/kube", kube)
-      .withFile("/e2e/install.yaml", installer(ws, img: ref))
-      .withNewFile("/e2e/run.sh", clientScript, permissions: 493)
-      .withEnvVariable("E2E_IMAGE", ref)
-      .withEnvVariable("E2E_INSTALLER", "/e2e/install.yaml")
       .withEnvVariable("CERT_MANAGER_INSTALL_SKIP", "true")
-      .withEnvVariable("RUN", run)
-      .withExec(["/e2e/run.sh"])
+    withCluster(ws, client, UUID.v4)
+      .withExec(["sh", "-c", "/e2e/cluster.sh && go test -tags e2e ./test/e2e/ -v -timeout 20m -ginkgo.v 2>&1"])
       .stdout
+  }
+
+  """Integration tests: every Chainsaw test under test/chainsaw (declarative apply/assert/error steps in YAML)
+  against an ephemeral k3s cluster with the installer applied and the controller-manager available. Chainsaw
+  gives each test its own namespace. A project adds tests by adding YAML; returns Chainsaw's report, or a note
+  when the workspace has no test/chainsaw. Run it with `dagger call kubebuilder integration`."""
+  pub integration(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let tests = ws.directory(".", include: ["test/chainsaw/**"])
+    if (tests.glob("test/chainsaw/**").isEmpty) {
+      "no Chainsaw tests: add them under test/chainsaw/<name>/chainsaw-test.yaml\n"
+    } else {
+      let client = container
+        .from(alpineImage)
+        .withFile("/usr/local/bin/chainsaw", chainsaw)
+        .withDirectory("/src", tests)
+        .withWorkdir("/src")
+      withCluster(ws, client, UUID.v4)
+        .withExec(["sh", "-c", "/e2e/cluster.sh && " +
+          "kubectl apply --server-side -f \"$E2E_INSTALLER\" && " +
+          "kubectl wait --for=condition=Available deployment -l control-plane=controller-manager -A --timeout=240s && " +
+          "chainsaw test --test-dir test/chainsaw --no-color 2>&1"])
+        .stdout
+    }
   }
 
   """The release against an in-graph registry instead of a real one: push `images` as one index, check that the
@@ -252,16 +288,14 @@ type Kubebuilder {
     "--tls-san=k3s --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
   }
 
-  """e2e client: wait for the API and the node, then run the Go e2e suite against the cluster."""
-  let clientScript: String! {
+  """Wait for the k3s API and its node, and write a kubeconfig that reaches the server by its service name."""
+  let clusterScript: String! {
     "#!/bin/sh\n" +
     "set -eu\n" +
     "until [ -s /kube/config ]; do sleep 1; done\n" +
-    "sed -E 's#https://[0-9.]+:6443#https://k3s:6443#' /kube/config > /tmp/kubeconfig\n" +
-    "export KUBECONFIG=/tmp/kubeconfig\n" +
+    "sed -E 's#https://[0-9.]+:6443#https://k3s:6443#' /kube/config > \"$KUBECONFIG\"\n" +
     "for i in $(seq 1 90); do kubectl get --raw=/readyz >/dev/null 2>&1 && break; sleep 2; done\n" +
     "for i in $(seq 1 90); do [ -n \"$(kubectl get nodes -o name 2>/dev/null)\" ] && break; sleep 2; done\n" +
-    "kubectl wait --for=condition=Ready node --all --timeout=180s\n" +
-    "go test -tags e2e ./test/e2e/ -v -timeout 20m -ginkgo.v 2>&1\n"
+    "kubectl wait --for=condition=Ready node --all --timeout=180s\n"
   }
 }

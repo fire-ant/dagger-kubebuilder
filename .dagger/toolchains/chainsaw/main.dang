@@ -1,0 +1,54 @@
+"""
+chainsaw: Kyverno's declarative Kubernetes test runner (apply, assert, error steps in YAML), used by
+`kubebuilder integration` to run test/chainsaw against the ephemeral cluster.
+
+`version` overrides it (`.env`: CHAINSAW_VERSION); otherwise mise.toml's `aqua:kyverno/chainsaw` pin applies, then
+the default below. The default tarballs are sha256-pinned. Any other version is checked against the release's
+checksums.txt: an integrity check against the publisher's own file, not a pin.
+"""
+type Chainsaw {
+  """chainsaw version, e.g. "0.2.15". Null: mise.toml, then the default."""
+  version: String = null
+
+  let defaultVersion: String! = "0.2.15"
+  let defaultArm64: String! = "sha256:fecf5f3ea74d11da2cd5d95a4c016d5d2543cbc4844ce21adf5e727e7ffd9e44"
+  let defaultAmd64: String! = "sha256:295d226c89f126c0a97775d364be149f47a810c8a3f9829ee410583d0c1abe3c"
+  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+
+  let resolved(ws: Workspace!): [String!]! {
+    misePin.resolve(ws, setting: version, keys: ["aqua:kyverno/chainsaw", "chainsaw"], default: defaultVersion)
+  }
+
+  """The resolved version and its source: `<version> (setting|mise.toml|default)`."""
+  pub resolvedVersion(ws: Workspace!): String! {
+    let r = resolved(ws)
+    (r[0] ?? "").trimPrefix("v") + " (" + (r[1] ?? "") + ")"
+  }
+
+  let arch: String! {
+    let p = toString(defaultPlatform).trim("\"")
+    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
+  }
+
+  """The chainsaw binary for the engine's platform."""
+  pub binary(ws: Workspace!): File! {
+    let v = (resolved(ws)[0] ?? "").trimPrefix("v")
+    let name = "chainsaw_linux_" + arch + ".tar.gz"
+    let base = "https://github.com/kyverno/chainsaw/releases/download/v" + v + "/"
+    let tarball = if (v == defaultVersion) {
+      http(url: base + name, checksum: if (arch == "arm64") { defaultArm64 } else { defaultAmd64 })
+    } else {
+      Dagger.container
+        .from(alpineImage)
+        .withMountedFile("/in/" + name, http(url: base + name))
+        .withMountedFile("/in/checksums.txt", http(url: base + "checksums.txt"))
+        .withExec(["sh", "-c", "cd /in && grep ' " + name + "$' checksums.txt | sha256sum -c - && cp " + name + " /verified.tar.gz"])
+        .file("/verified.tar.gz")
+    }
+    Dagger.container
+      .from(alpineImage)
+      .withMountedFile("/in/chainsaw.tar.gz", tarball)
+      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/chainsaw.tar.gz -C /out chainsaw"])
+      .file("/out/chainsaw")
+  }
+}
