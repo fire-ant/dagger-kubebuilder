@@ -1,0 +1,31 @@
+"""
+kubebuilder-env: the Go base container dagger.io/go runs test, build and `go generate` in, wired through the
+go module's `base` setting (`base = "dag://kubebuilder-env/base"`).
+
+It pins nothing itself: the Go toolchain, controller-gen and the envtest control plane come from the
+`golang`, `controller-gen` and `envtest` toolchain modules through wired settings, and each of those resolves
+its own version (setting, then mise.toml, then its default).
+
+It is a module of its own because the `kubebuilder` module consumes dagger.io/go's build, and a module cannot
+both feed the go module's base and read its output (Dagger rejects that as a recursive call).
+"""
+type KubebuilderEnv {
+  """The Go toolchain container: `dag://golang/container`."""
+  golang: Container!
+
+  """controller-gen: `dag://controller-gen/binary`."""
+  controllerGen: File!
+
+  """The envtest control-plane binaries: `dag://envtest/assets`."""
+  envtest: Directory!
+
+  """The Go base for dagger.io/go: cgo off (as the Dockerfile builds), controller-gen on PATH, and the
+  envtest binaries at /usr/local/kubebuilder/bin with KUBEBUILDER_ASSETS set."""
+  pub base: Container! {
+    golang
+      .withEnvVariable("CGO_ENABLED", "0")
+      .withFile("/usr/local/bin/controller-gen", controllerGen)
+      .withDirectory("/usr/local/kubebuilder/bin", envtest)
+      .withEnvVariable("KUBEBUILDER_ASSETS", "/usr/local/kubebuilder/bin")
+  }
+}

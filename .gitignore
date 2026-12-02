@@ -28,3 +28,6 @@ go.work
 
 # Kubeconfig might contain secrets
 *.kubeconfig
+
+# Local Dagger setting overrides (defaults_from_dotenv); shared versions belong in mise.toml
+.env

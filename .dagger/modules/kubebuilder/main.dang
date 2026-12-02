@@ -1,93 +1,136 @@
 """
-kubebuilder: the Makefile's tool-download machinery as one pinned Go base container.
+kubebuilder: the controller's artifacts and its end-to-end test, replacing the Makefile's
+docker-build, build-installer and test-e2e targets.
 
-dagger.io/go runs test, build and `go generate`; this module only supplies the container it runs them
-in (wired through the go module's `base` setting). The container is the pinned Go toolchain plus:
+Its inputs are wired settings: the manager binary is dagger.io/go's build of the `cmd` package
+(`dag://go/modules/packages/binary?go-module=.&go-package=cmd`), so there is one build path, and kustomize and
+k3s come from their toolchain modules, which resolve their own versions.
 
-  - controller-gen at the version the Makefile pins (CONTROLLER_TOOLS_VERSION), on PATH, so the
-    `//go:generate controller-gen ...` directives replace `make generate manifests`;
-  - the envtest control plane (etcd, kube-apiserver, kubectl) from the controller-tools
-    `envtest-v<k8s>` release, sha256-pinned per platform, at /usr/local/kubebuilder/bin with
-    KUBEBUILDER_ASSETS set, so it replaces `setup-envtest use` and its runtime download.
+  - `image`      the distroless controller image (Dockerfile final stage) around that binary;
+  - `installer`  `make build-installer`: kustomize's config/default with the image set, as one YAML;
+  - `e2e`        deploy the installer to an ephemeral k3s cluster (Kubernetes 1.34, envtest's line)
+                 with the image served from an in-graph registry, wait for the manager, apply the
+                 sample Widget, all inside the Dagger engine: no kind, no host kubeconfig.
 """
 type Kubebuilder {
-  """Go toolchain image (Dockerfile builder: golang:1.24)."""
-  let goImage: String! = "golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"
-
-  """controller-tools version (Makefile CONTROLLER_TOOLS_VERSION)."""
-  let controllerToolsVersion: String! = "v0.19.0"
-
-  """envtest Kubernetes version; tracks k8s.io/api in go.mod (v0.34.1 -> 1.34.1)."""
-  let envtestVersion: String! = "1.34.1"
-
-  """sha256 of envtest-v<envtestVersion>-linux-arm64.tar.gz (verified against the release's .sha512)."""
-  let envtestArm64: String! = "sha256:cb56759108ea15933abf79d8573bbf66cca8c13e20425d7bc9f95941a060649d"
-
-  """sha256 of envtest-v<envtestVersion>-linux-amd64.tar.gz (verified against the release's .sha512)."""
-  let envtestAmd64: String! = "sha256:c8500090806ed5ce4064eeeb2a5666476a5168c1f4ff0eadd54fe59b22c4baa7"
-
-  let arch: String! {
-    let p = toString(defaultPlatform).trim("\"")
-    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
-  }
-
-  """controller-gen, built once from the pinned controller-tools module."""
-  pub controllerGen: File! {
-    container
-      .from(goImage)
-      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-gomod"))
-      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-gobuild"))
-      .withEnvVariable("CGO_ENABLED", "0")
-      .withEnvVariable("GOBIN", "/out")
-      .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@" + controllerToolsVersion])
-      .file("/out/controller-gen")
-  }
-
-  """The envtest control-plane binaries for the engine's platform: etcd, kube-apiserver, kubectl."""
-  pub envtestAssets: Directory! {
-    let name = "envtest-v" + envtestVersion + "-linux-" + arch + ".tar.gz"
-    let url = "https://github.com/kubernetes-sigs/controller-tools/releases/download/envtest-v" + envtestVersion + "/" + name
-    let sum = if (arch == "arm64") { envtestArm64 } else { envtestAmd64 }
-    container
-      .from(goImage)
-      .withMountedFile("/in/" + name, http(url: url, checksum: sum))
-      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/" + name + " -C /out --strip-components=2"])
-      .directory("/out")
-  }
+  """The manager binary: dagger.io/go's build of the `cmd` package, for the engine's platform."""
+  pub manager: File!
 
   """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot)."""
   let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
 
-  """The manager binary for the engine's platform: the Dockerfile builder stage
-  (`CGO_ENABLED=0 go build -o manager cmd/main.go`) on the pinned base, with shared Go caches."""
-  pub manager(ws: Workspace!): File! {
-    let src = ws.directory(".", include: ["go.mod", "go.sum", "cmd/**/*.go", "api/**/*.go", "internal/**/*.go"])
-    base
-      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-gomod"))
-      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-gobuild"))
-      .withEnvVariable("CGO_ENABLED", "0")
-      .withDirectory("/workspace", src)
-      .withWorkdir("/workspace")
-      .withExec(["go", "build", "-trimpath", "-o", "/out/manager", "./cmd"])
-      .file("/out/manager")
-  }
+  """Small shell image for tool containers."""
+  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
-  """The controller image: replaces `make docker-build` with no Docker daemon. Publish with
+  """kustomize: `dag://kustomize/binary` (the kustomize toolchain resolves its version)."""
+  kustomize: File!
+
+  """The k3s container for e2e: `dag://k3s/container` (the k3s toolchain resolves its version)."""
+  k3s: Container!
+
+  let registryImage: String! = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+  let craneImage: String! = "gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b"
+
+  """The controller image: replaces `make docker-build` without docker build or buildx. Publish with
   `dagger call kubebuilder image publish --address <ref>`."""
-  pub image(ws: Workspace!): Container! {
+  pub image: Container! {
     container
       .from(runtimeImage)
-      .withFile("/manager", manager(ws))
+      .withFile("/manager", manager)
       .withUser("65532:65532")
       .withEntrypoint(["/manager"])
   }
 
-  """The Go base for dagger.io/go: wire with `base = "dag://kubebuilder/base"`."""
-  pub base: Container! {
+  """The consolidated install YAML: `make build-installer IMG=<img>` (CRDs, RBAC, manager), with the
+  controller image set to `img`. The workspace is not modified."""
+  pub installer(ws: Workspace!, img: String! = "controller:latest"): File! {
     container
-      .from(goImage)
-      .withFile("/usr/local/bin/controller-gen", controllerGen)
-      .withDirectory("/usr/local/kubebuilder/bin", envtestAssets)
-      .withEnvVariable("KUBEBUILDER_ASSETS", "/usr/local/kubebuilder/bin")
+      .from(alpineImage)
+      .withFile("/usr/local/bin/kustomize", kustomize)
+      .withDirectory("/src/config", ws.directory("config"))
+      .withWorkdir("/src/config/manager")
+      .withExec(["kustomize", "edit", "set", "image", "controller=" + img])
+      .withWorkdir("/src")
+      .withExec(["sh", "-c", "kustomize build config/default > /install.yaml"])
+      .file("/install.yaml")
+  }
+
+  """End-to-end test on an ephemeral k3s cluster: push the image to an in-graph registry, apply the
+  installer, wait for the manager Deployment, apply the sample Widget and read it back. Returns the
+  cluster's view of the controller; fails if any step does. Not a @check, so `dagger check` stays fast;
+  run it with `dagger call kubebuilder e2e`."""
+  pub e2e(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    let run = UUID.v4
+    let ref = "registry:5000/dagger-kubebuilder:e2e"
+    # The server writes its admin kubeconfig here; the client reads it. Keyed per run, so no state leaks.
+    let kube = cacheVolume("kubebuilder-e2e-kube-" + run)
+    let registry = container.from(registryImage).withExposedPort(5000).asService
+    # Push the image into the registry; k3s pulls it from there through a plain-HTTP mirror.
+    let pushed = container
+      .from(craneImage)
+      .withServiceBinding("registry", registry)
+      .withFile("/image.tar", image.asTarball)
+      .withEnvVariable("RUN", run)
+      .withExec(["crane", "push", "--insecure", "/image.tar", ref])
+      .stdout
+      .trimSpace
+    let server = k3s
+      .withServiceBinding("registry", registry)
+      .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
+      .withNewFile("/usr/bin/k3s-e2e.sh", k3sEntry, permissions: 493)
+      .withMountedCache("/kube", kube)
+      .withMountedTemp("/var/lib/kubelet")
+      .withMountedTemp("/var/log")
+      .withEnvVariable("PUSHED", pushed)
+      .withExposedPort(6443)
+      .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
+    k3s
+      .withServiceBinding("k3s", server)
+      .withMountedCache("/kube", kube)
+      .withFile("/e2e/install.yaml", installer(ws, img: ref))
+      .withFile("/e2e/sample.yaml", ws.file("config/samples/demo_v1alpha1_widget.yaml"))
+      .withNewFile("/e2e/run.sh", clientScript, permissions: 493)
+      .withEnvVariable("RUN", run)
+      .withExec(["/e2e/run.sh"], useEntrypoint: false)
+      .stdout
+  }
+
+  """k3s server entrypoint: cgroup v2 nesting (move the init processes into a child group and enable
+  every controller for the subtree), then exec k3s as PID 1 so Dagger's teardown stops it cleanly."""
+  let k3sEntry: String! {
+    "#!/bin/sh\n" +
+    "set -e\n" +
+    "if [ -f /sys/fs/cgroup/cgroup.controllers ]; then\n" +
+    "  mkdir -p /sys/fs/cgroup/init\n" +
+    "  xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :\n" +
+    "  sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control\n" +
+    "fi\n" +
+    "exec k3s server --bind-address \"$(ip route | grep src | awk '{print $NF}')\" --snapshotter=native " +
+    "--node-name=k3s --disable=traefik,metrics-server,local-storage --egress-selector-mode=disabled " +
+    "--tls-san=k3s --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
+  }
+
+  """e2e client: wait for the API and the node, apply the installer, wait for the manager, apply the
+  sample Widget and read it back."""
+  let clientScript: String! {
+    "#!/bin/sh\n" +
+    "set -eu\n" +
+    "ns=dagger-kubebuilder-system\n" +
+    "deploy=dagger-kubebuilder-controller-manager\n" +
+    "until [ -s /kube/config ]; do sleep 1; done\n" +
+    "sed -E 's#https://[0-9.]+:6443#https://k3s:6443#' /kube/config > /tmp/kubeconfig\n" +
+    "export KUBECONFIG=/tmp/kubeconfig\n" +
+    "for i in $(seq 1 90); do kubectl get --raw=/readyz >/dev/null 2>&1 && break; sleep 2; done\n" +
+    "for i in $(seq 1 90); do [ -n \"$(kubectl get nodes -o name 2>/dev/null)\" ] && break; sleep 2; done\n" +
+    "kubectl wait --for=condition=Ready node --all --timeout=180s\n" +
+    "kubectl apply --server-side -f /e2e/install.yaml\n" +
+    "kubectl wait --for=condition=Established crd/widgets.demo.example.com --timeout=60s\n" +
+    "if ! kubectl -n $ns rollout status deploy/$deploy --timeout=240s; then\n" +
+    "  kubectl -n $ns get pods -o wide; kubectl -n $ns describe pods; kubectl -n $ns logs deploy/$deploy --tail=50 || true; exit 1\n" +
+    "fi\n" +
+    "kubectl apply -f /e2e/sample.yaml\n" +
+    "kubectl get widgets.demo.example.com -A\n" +
+    "kubectl -n $ns get deploy,pods\n" +
+    "kubectl -n $ns logs deploy/$deploy --tail=20\n"
   }
 }

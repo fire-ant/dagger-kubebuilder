@@ -1,15 +1,30 @@
-# Tool pins for the prototype. kubebuilder is the scaffolder only; the lifecycle runs through dagger.
-[tools]
-kubebuilder = "4.10.1"
+[vars]
+# The Dagger CLI and engine version. Bump together with engineVersion in .dagger/*/*/dagger-module.toml, the
+# `version` of dagger/dagger-for-github in .github/workflows/ci.yml and the checksums below.
+dagger = "1.0.0-beta.30"
 
-# The Dagger 1.0 beta CLI, the latest beta. dagger.io/go needs at least beta.26 (its
-# dagger-module.toml engineVersion); daggerverse still pins beta.15, which cannot load it.
-# Bump together with .dagger/modules/*/dagger-module.toml engineVersion and .github/workflows/test.yml.
+# Shared, CI-neutral pins. Local shell conveniences (this repository's own Dagger engine, aliases) live in
+# mise.dev.toml, loaded with `export MISE_ENV=dev`; see README "mise".
+#
+# Tool pins. mise installs these on the host, and the Dagger toolchain modules read the same pins from this file
+# in-graph (no mise binary needed, so CI resolves the same versions). A Dagger setting or .env overrides them;
+# a tool missing here falls back to its toolchain module's default. See README "Tool versions".
+[tools]
+# Scaffolder only; the lifecycle runs through dagger.
+kubebuilder = "4.10.1"
+# Read by .dagger/toolchains/golang (the Go base for build, test and generate).
+go = "1.24"
+# Read by .dagger/toolchains/controller-gen (the go: backend builds it with the go above).
+"go:sigs.k8s.io/controller-tools/cmd/controller-gen" = "0.19.0"
+# Read by .dagger/toolchains/kustomize.
+kustomize = "5.7.1"
+
+# The Dagger 1.0 beta CLI (vars.dagger below). dagger.io/go needs at least beta.26.
 [tools."http:dagger"]
-version = "1.0.0-beta.30"
+version = "{{vars.dagger}}"
 
 [tools."http:dagger".platforms]
-linux-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_linux_arm64.tar.gz", checksum = "sha256:130ab71fdbd6dda95aa9d6615cab3f1342250a5af132fe5a049da1ef5b530e04" }
-linux-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_linux_amd64.tar.gz", checksum = "sha256:e3e2de23d5b83914ba059c248a497e6a50d82aa3b679aa0710e2969436a2d88f" }
-macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_darwin_arm64.tar.gz", checksum = "sha256:5f264e494ed8ce0fde40a5fff656f0d723e0c8d96adfb81b8862b8ce9f5ddee9" }
-macos-x64 = { url = "https://dl.dagger.io/dagger/releases/1.0.0-beta.30/dagger_v1.0.0-beta.30_darwin_amd64.tar.gz", checksum = "sha256:c916ebcc3a107ebd6e5f0ab04eba20b53617c0353d90ca7b65c67819c5fda3df" }
+linux-arm64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_linux_arm64.tar.gz", checksum = "sha256:130ab71fdbd6dda95aa9d6615cab3f1342250a5af132fe5a049da1ef5b530e04" }
+linux-x64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_linux_amd64.tar.gz", checksum = "sha256:e3e2de23d5b83914ba059c248a497e6a50d82aa3b679aa0710e2969436a2d88f" }
+macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_darwin_arm64.tar.gz", checksum = "sha256:5f264e494ed8ce0fde40a5fff656f0d723e0c8d96adfb81b8862b8ce9f5ddee9" }
+macos-x64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_darwin_amd64.tar.gz", checksum = "sha256:c916ebcc3a107ebd6e5f0ab04eba20b53617c0353d90ca7b65c67819c5fda3df" }

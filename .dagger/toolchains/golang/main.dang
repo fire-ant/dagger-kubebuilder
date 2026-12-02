@@ -1,0 +1,32 @@
+"""
+golang: the Go toolchain image the controller is built and tested in.
+
+`version` overrides it (`.env`: GOLANG_VERSION); otherwise mise.toml's `go` pin applies, then the default below.
+The default carries a pinned digest; any other version is `golang:<version>-alpine` by tag.
+"""
+type Golang {
+  """Go version, e.g. "1.24" or "1.24.6". Null: mise.toml `go`, then the default."""
+  version: String = null
+
+  let defaultVersion: String! = "1.24"
+  let defaultImage: String! = "golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"
+
+  let resolved(ws: Workspace!): [String!]! {
+    misePin.resolve(ws, setting: version, keys: ["go", "golang"], default: defaultVersion)
+  }
+
+  """The resolved version and its source: `<version> (setting|mise.toml|default)`."""
+  pub resolvedVersion(ws: Workspace!): String! {
+    let r = resolved(ws)
+    (r[0] ?? "") + " (" + (r[1] ?? "") + ")"
+  }
+
+  """The image reference: the pinned digest for the default version, golang:<version>-alpine otherwise."""
+  pub image(ws: Workspace!): String! {
+    let v = (resolved(ws)[0] ?? "").trimPrefix("go")
+    if (v == defaultVersion) { defaultImage } else { "golang:" + v + "-alpine" }
+  }
+
+  """The Go toolchain container."""
+  pub container(ws: Workspace!): Container! { Dagger.container.from(image(ws)) }
+}

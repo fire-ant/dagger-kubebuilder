@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  # Every check in the workspace: the envtest suite, the generated-files drift gate (deepcopy, CRDs,
+  # RBAC), golangci-lint and Staticcheck. Keep `version` in step with mise.toml.
+  check:
+    name: dagger check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: dagger check
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: v1.0.0-beta.30
+          verb: check
+
+  # The controller image and installer deployed to an ephemeral k3s cluster inside the engine.
+  e2e:
+    name: e2e (k3s)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: dagger call kubebuilder e2e
+        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
+        with:
+          version: v1.0.0-beta.30
+          call: kubebuilder e2e
