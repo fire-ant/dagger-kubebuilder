@@ -1,26 +1,34 @@
 """
-kubebuilder: the controller's artifacts and its end-to-end test, replacing the Makefile's
-docker-build, build-installer and test-e2e targets.
+kubebuilder: the controller's artifacts, its end-to-end test and its release, replacing the Makefile's
+docker-build, docker-buildx, docker-push, build-installer and test-e2e targets.
 
-Its inputs are wired settings: the manager binary is dagger.io/go's build of the `cmd` package
-(`dag://go/modules/packages/binary?go-module=.&go-package=cmd`), so there is one build path, and kustomize and
-k3s come from their toolchain modules, which resolve their own versions.
+Its inputs are wired settings: the manager binaries are dagger.io/go's builds of the `cmd` package (one link for
+the engine's platform, one per release platform), so there is one build path; the Go base, kustomize, k3s and gh
+come from their modules, which resolve their own versions.
 
-  - `image`      the distroless controller image (Dockerfile final stage) around that binary;
-  - `installer`  `make build-installer`: kustomize's config/default with the image set, as one YAML;
-  - `e2e`        deploy the installer to an ephemeral k3s cluster (Kubernetes 1.34, envtest's line)
-                 with the image served from an in-graph registry, wait for the manager, apply the
-                 sample Widget, all inside the Dagger engine: no kind, no host kubeconfig.
+  - `image`             the distroless controller image (Dockerfile final stage) for the engine's platform;
+  - `images`            the same for every release platform, cross-compiled: no QEMU, no buildx;
+  - `installer`         `make build-installer`: kustomize's config/default with the image set, as one YAML;
+  - `publish`           push `images` as one multi-platform image; returns the pushed reference with its digest;
+  - `e2e`               the scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster, with the image
+                        served from an in-graph registry: no kind, no docker, no host kubeconfig;
+  - `release-rehearsal` the release against an in-graph registry: both platforms pushed, the index and each
+                        platform's architecture checked, the installer pinned to the pushed digest;
+  - `release`           publish the image, render the installer pinned to its digest, and create the GitHub
+                        release with install.yaml attached.
 """
 type Kubebuilder {
   """The manager binary: dagger.io/go's build of the `cmd` package, for the engine's platform."""
   pub manager: File!
 
-  """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot)."""
-  let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
+  """The linux/amd64 manager: `dag://go/modules/packages/platforms/binary?...&go-platform=linux/amd64`."""
+  managerLinuxAmd64: File!
 
-  """Small shell image for tool containers."""
-  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+  """The linux/arm64 manager: `dag://go/modules/packages/platforms/binary?...&go-platform=linux/arm64`."""
+  managerLinuxArm64: File!
+
+  """The Go base the e2e suite runs in: `dag://kubebuilder-env/base`."""
+  goBase: Container!
 
   """kustomize: `dag://kustomize/binary` (the kustomize toolchain resolves its version)."""
   kustomize: File!
@@ -28,11 +36,34 @@ type Kubebuilder {
   """The k3s container for e2e: `dag://k3s/container` (the k3s toolchain resolves its version)."""
   k3s: Container!
 
+  """The GitHub CLI for release: `dag://gh/binary` (the gh toolchain resolves its version)."""
+  gh: File!
+
+  """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot), a multi-platform index."""
+  let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
+
+  """Small shell image for tool containers."""
+  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+
   let registryImage: String! = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
   let craneImage: String! = "gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b"
 
-  """The controller image: replaces `make docker-build` without docker build or buildx. Publish with
-  `dagger call kubebuilder image publish --address <ref>`."""
+  """The platforms `images`, `publish` and `release` build for."""
+  pub platforms: [String!]! {
+    ["linux/amd64", "linux/arm64"]
+  }
+
+  """The controller image around `binary` on the runtime base for `platform`."""
+  let imageOf(platform: String!, binary: File!): Container! {
+    container(platform: (platform :: Platform!))
+      .from(runtimeImage)
+      .withFile("/manager", binary)
+      .withUser("65532:65532")
+      .withEntrypoint(["/manager"])
+  }
+
+  """The controller image for the engine's platform: replaces `make docker-build` without docker build or
+  buildx."""
   pub image: Container! {
     container
       .from(runtimeImage)
@@ -41,8 +72,15 @@ type Kubebuilder {
       .withEntrypoint(["/manager"])
   }
 
+  """The controller image for each of `platforms`, cross-compiled by dagger.io/go: `make docker-buildx` without
+  buildx or QEMU. Publish them with `publish`."""
+  pub images: [Container!]! {
+    [imageOf("linux/amd64", managerLinuxAmd64), imageOf("linux/arm64", managerLinuxArm64)]
+  }
+
   """The consolidated install YAML: `make build-installer IMG=<img>` (CRDs, RBAC, manager), with the
-  controller image set to `img`. The workspace is not modified."""
+  controller image set to `img`. `img` may carry a digest (`repo:tag@sha256:...`). The workspace is not
+  modified."""
   pub installer(ws: Workspace!, img: String! = "controller:latest"): File! {
     container
       .from(alpineImage)
@@ -55,10 +93,19 @@ type Kubebuilder {
       .file("/install.yaml")
   }
 
-  """End-to-end test on an ephemeral k3s cluster: push the image to an in-graph registry, apply the
-  installer, wait for the manager Deployment, apply the sample Widget and read it back. Returns the
-  cluster's view of the controller; fails if any step does. Not a @check, so `dagger check` stays fast;
-  run it with `dagger call kubebuilder e2e`."""
+  """Push `images` to `address` as one multi-platform image: `make docker-push` / `docker-buildx`. Credentials
+  are optional (a registry the engine is already logged in to needs none). Returns `address@sha256:<digest>`."""
+  pub publish(address: String!, username: String = null, password: Secret = null): String! {
+    let base = if (password == null) { container } else {
+      container.withRegistryAuth(address: address, username: username ?? "", secret: password!)
+    }
+    base.publish(address: address, platformVariants: images)
+  }
+
+  """End-to-end test: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s cluster.
+  The image is pushed to an in-graph registry the cluster pulls from, and the suite applies the rendered
+  installer (E2E_IMAGE, E2E_INSTALLER) instead of building with docker and loading into Kind. Not a @check, so
+  `dagger check` stays fast; run it with `dagger call kubebuilder e2e`."""
   pub e2e(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
     let run = UUID.v4
     let ref = "registry:5000/dagger-kubebuilder:e2e"
@@ -84,15 +131,109 @@ type Kubebuilder {
       .withEnvVariable("PUSHED", pushed)
       .withExposedPort(6443)
       .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
-    k3s
+    goBase
+      # k3s is a multi-call binary: named kubectl, it is the cluster's own kubectl.
+      .withFile("/usr/local/bin/kubectl", k3s.file("/bin/k3s"))
+      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-e2e-gomod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-e2e-gobuild"))
+      .withDirectory("/src", ws.directory(".", include: ["go.mod", "go.sum", "**/*.go", "config/**", "hack/**"]))
+      .withWorkdir("/src")
       .withServiceBinding("k3s", server)
       .withMountedCache("/kube", kube)
       .withFile("/e2e/install.yaml", installer(ws, img: ref))
-      .withFile("/e2e/sample.yaml", ws.file("config/samples/demo_v1alpha1_widget.yaml"))
       .withNewFile("/e2e/run.sh", clientScript, permissions: 493)
+      .withEnvVariable("E2E_IMAGE", ref)
+      .withEnvVariable("E2E_INSTALLER", "/e2e/install.yaml")
+      .withEnvVariable("CERT_MANAGER_INSTALL_SKIP", "true")
       .withEnvVariable("RUN", run)
-      .withExec(["/e2e/run.sh"], useEntrypoint: false)
+      .withExec(["/e2e/run.sh"])
       .stdout
+  }
+
+  """The release against an in-graph registry instead of a real one: push `images` as one index, check that the
+  index holds every platform and that each platform's image config has its architecture, and render the
+  installer pinned to the pushed digest. Proves the release path without credentials; CI runs it on every pull
+  request."""
+  pub releaseRehearsal(ws: Workspace!): String! {
+    let ref = "registry:5000/dagger-kubebuilder:rehearsal"
+    let registry = container.from(registryImage).withExposedPort(5000).asService
+    let crane = container
+      .from(craneImage)
+      .withServiceBinding("registry", registry)
+      .withFile("/image.tar", container.asTarball(platformVariants: images))
+      .withNewFile("/rehearse.sh", rehearseScript, permissions: 493)
+      .withEnvVariable("REF", ref)
+      .withExec(["/rehearse.sh"], useEntrypoint: false)
+    let pushed = crane.file("/pushed").contents.trimSpace
+    let rendered = installer(ws, img: pushed).contents
+    if (!rendered.contains("image: " + pushed)) {
+      raise "the installer does not reference the pushed digest " + pushed
+    }
+    crane.stdout + "installer image: " + pushed + "\n"
+  }
+
+  """Release `version` (a `v<semver>` git tag that already exists on GitHub):
+
+    1. publish `images` to `<repository>:<version>` and take the pushed digest;
+    2. render the installer with the image pinned to that digest, so the YAML shipped is the image pushed;
+    3. create the GitHub release for the tag with generated notes and install.yaml attached.
+
+  `password` authenticates to the registry and `githubToken` to GitHub; in Actions both are GITHUB_TOKEN
+  (`env://GITHUB_TOKEN`). Returns the image reference and the release URL."""
+  pub release(
+    ws: Workspace!,
+    version: String!,
+    password: Secret!,
+    githubToken: Secret!,
+    repository: String! = "ghcr.io/fire-ant/dagger-kubebuilder",
+    username: String! = "fire-ant",
+    githubRepository: String! = "fire-ant/dagger-kubebuilder",
+  ): String! @cache(policy: FunctionCachePolicy.NEVER) {
+    if (version.match(`^v\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$`) == null) {
+      raise "version " + version + " is not a v<semver> tag (v1.2.3 or v1.2.3-rc.1)"
+    }
+    let pushed = publish(repository + ":" + version, username: username, password: password)
+    let notes = "Install:\n\n```sh\nkubectl apply -f https://github.com/" + githubRepository + "/releases/download/" +
+      version + "/install.yaml\n```\n\nImage: `" + pushed + "` (linux/amd64, linux/arm64)\n"
+    let url = container
+      .from(alpineImage)
+      .withFile("/usr/local/bin/gh", gh)
+      .withFile("/dist/install.yaml", installer(ws, img: pushed))
+      .withNewFile("/dist/notes.md", notes)
+      .withSecretVariable("GH_TOKEN", githubToken)
+      .withExec([
+        "gh", "release", "create", version, "/dist/install.yaml",
+        "--repo", githubRepository, "--title", version, "--verify-tag",
+        "--notes-file", "/dist/notes.md", "--generate-notes",
+      ])
+      .stdout
+      .trimSpace
+    "image: " + pushed + "\nrelease: " + url + "\n"
+  }
+
+  """Release rehearsal: unpack the multi-platform OCI tarball, push it as one index, and print the index and each
+  platform's architecture; fail if a platform is missing or has the wrong architecture. Writes the pushed
+  `ref@digest` to /pushed."""
+  let rehearseScript: String! {
+    "#!/busybox/sh\n" +
+    "set -eu\n" +
+    "mkdir /oci && tar -xf /image.tar -C /oci\n" +
+    "# Dagger's layout holds one entry, the image index itself; make it the layout root so crane pushes that\n" +
+    "# index rather than an index wrapping it.\n" +
+    "inner=$(sed -E 's/.*\"digest\":\"sha256:([0-9a-f]+)\".*/\\1/' /oci/index.json)\n" +
+    "cp /oci/blobs/sha256/$inner /oci/index.json\n" +
+    "# Record repo:tag@digest, the shape publish returns.\n" +
+    "digest=$(crane push --insecure --index /oci \"$REF\" | sed 's/.*@//')\n" +
+    "echo \"$REF@$digest\" > /pushed\n" +
+    "echo \"pushed: $(cat /pushed)\"\n" +
+    "crane manifest --insecure \"$(cat /pushed)\" > /index.json\n" +
+    "for arch in amd64 arm64; do\n" +
+    "  p=linux/$arch\n" +
+    "  grep -Eq \"\\\"architecture\\\": *\\\"$arch\\\"\" /index.json || { echo \"index has no $p entry:\"; cat /index.json; exit 1; }\n" +
+    "  crane config --insecure --platform \"$p\" \"$(cat /pushed)\" > /config.json\n" +
+    "  grep -Eq \"\\\"architecture\\\": *\\\"$arch\\\"\" /config.json || { echo \"$p config is not $arch:\"; cat /config.json; exit 1; }\n" +
+    "  echo \"$p: config architecture $arch\"\n" +
+    "done\n"
   }
 
   """k3s server entrypoint: cgroup v2 nesting (move the init processes into a child group and enable
@@ -110,27 +251,16 @@ type Kubebuilder {
     "--tls-san=k3s --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
   }
 
-  """e2e client: wait for the API and the node, apply the installer, wait for the manager, apply the
-  sample Widget and read it back."""
+  """e2e client: wait for the API and the node, then run the Go e2e suite against the cluster."""
   let clientScript: String! {
     "#!/bin/sh\n" +
     "set -eu\n" +
-    "ns=dagger-kubebuilder-system\n" +
-    "deploy=dagger-kubebuilder-controller-manager\n" +
     "until [ -s /kube/config ]; do sleep 1; done\n" +
     "sed -E 's#https://[0-9.]+:6443#https://k3s:6443#' /kube/config > /tmp/kubeconfig\n" +
     "export KUBECONFIG=/tmp/kubeconfig\n" +
     "for i in $(seq 1 90); do kubectl get --raw=/readyz >/dev/null 2>&1 && break; sleep 2; done\n" +
     "for i in $(seq 1 90); do [ -n \"$(kubectl get nodes -o name 2>/dev/null)\" ] && break; sleep 2; done\n" +
     "kubectl wait --for=condition=Ready node --all --timeout=180s\n" +
-    "kubectl apply --server-side -f /e2e/install.yaml\n" +
-    "kubectl wait --for=condition=Established crd/widgets.demo.example.com --timeout=60s\n" +
-    "if ! kubectl -n $ns rollout status deploy/$deploy --timeout=240s; then\n" +
-    "  kubectl -n $ns get pods -o wide; kubectl -n $ns describe pods; kubectl -n $ns logs deploy/$deploy --tail=50 || true; exit 1\n" +
-    "fi\n" +
-    "kubectl apply -f /e2e/sample.yaml\n" +
-    "kubectl get widgets.demo.example.com -A\n" +
-    "kubectl -n $ns get deploy,pods\n" +
-    "kubectl -n $ns logs deploy/$deploy --tail=20\n"
+    "go test -tags e2e ./test/e2e/ -v -timeout 20m -ginkgo.v 2>&1\n"
   }
 }

@@ -1,0 +1,53 @@
+"""
+gh: the GitHub CLI, used by the release to create the GitHub release and attach its assets.
+
+`version` overrides it (`.env`: GH_VERSION); otherwise mise.toml's `gh` (or `aqua:cli/cli`) pin applies, then the
+default below. The default tarballs are sha256-pinned. Any other version is checked against the release's
+gh_<version>_checksums.txt: an integrity check against the publisher's own file, not a pin.
+"""
+type Gh {
+  """GitHub CLI version, e.g. "2.104.0". Null: mise.toml, then the default."""
+  version: String = null
+
+  let defaultVersion: String! = "2.104.0"
+  let defaultArm64: String! = "sha256:cb34cefc6f4e77b90731374a2b737516bb8f3033c6ca46aa949e5344f68069e3"
+  let defaultAmd64: String! = "sha256:98cb101ad87dbbd3f6b2f2bfcbd43197ccd07643140121d8a9cfaa91eadbc24e"
+  let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
+
+  let resolved(ws: Workspace!): [String!]! {
+    misePin.resolve(ws, setting: version, keys: ["gh", "aqua:cli/cli"], default: defaultVersion)
+  }
+
+  """The resolved version and its source: `<version> (setting|mise.toml|default)`."""
+  pub resolvedVersion(ws: Workspace!): String! {
+    let r = resolved(ws)
+    (r[0] ?? "").trimPrefix("v") + " (" + (r[1] ?? "") + ")"
+  }
+
+  let arch: String! {
+    let p = toString(defaultPlatform).trim("\"")
+    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
+  }
+
+  """The gh binary for the engine's platform."""
+  pub binary(ws: Workspace!): File! {
+    let v = (resolved(ws)[0] ?? "").trimPrefix("v")
+    let stem = "gh_" + v + "_linux_" + arch
+    let base = "https://github.com/cli/cli/releases/download/v" + v + "/"
+    let tarball = if (v == defaultVersion) {
+      http(url: base + stem + ".tar.gz", checksum: if (arch == "arm64") { defaultArm64 } else { defaultAmd64 })
+    } else {
+      Dagger.container
+        .from(alpineImage)
+        .withMountedFile("/in/" + stem + ".tar.gz", http(url: base + stem + ".tar.gz"))
+        .withMountedFile("/in/checksums.txt", http(url: base + "gh_" + v + "_checksums.txt"))
+        .withExec(["sh", "-c", "cd /in && grep ' " + stem + ".tar.gz$' checksums.txt | sha256sum -c - && cp " + stem + ".tar.gz /verified.tar.gz"])
+        .file("/verified.tar.gz")
+    }
+    Dagger.container
+      .from(alpineImage)
+      .withMountedFile("/in/gh.tar.gz", tarball)
+      .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/gh.tar.gz -C /out --strip-components=2 " + stem + "/bin/gh"])
+      .file("/out/gh")
+  }
+}

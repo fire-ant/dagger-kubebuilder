@@ -45,6 +45,9 @@ const metricsServiceName = "dagger-kubebuilder-controller-manager-metrics-servic
 // metricsRoleBindingName is the name of the RBAC that will be created to allow get the metrics data
 const metricsRoleBindingName = "dagger-kubebuilder-metrics-binding"
 
+// sampleWidget is the sample custom resource, relative to the project directory
+const sampleWidget = "config/samples/demo_v1alpha1_widget.yaml"
+
 var _ = Describe("Manager", Ordered, func() {
 	var controllerPodName string
 
@@ -62,6 +65,14 @@ var _ = Describe("Manager", Ordered, func() {
 			"pod-security.kubernetes.io/enforce=restricted")
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
+
+		if installerPath != "" {
+			By("applying the rendered installer (CRDs, RBAC and the controller-manager)")
+			cmd = exec.Command("kubectl", "apply", "-f", installerPath)
+			_, err = utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to apply the installer")
+			return
+		}
 
 		By("installing CRDs")
 		cmd = exec.Command("make", "install")
@@ -81,13 +92,23 @@ var _ = Describe("Manager", Ordered, func() {
 		cmd := exec.Command("kubectl", "delete", "pod", "curl-metrics", "-n", namespace)
 		_, _ = utils.Run(cmd)
 
-		By("undeploying the controller-manager")
-		cmd = exec.Command("make", "undeploy")
+		By("deleting the sample Widget")
+		cmd = exec.Command("kubectl", "delete", "-f", sampleWidget, "--ignore-not-found")
 		_, _ = utils.Run(cmd)
 
-		By("uninstalling CRDs")
-		cmd = exec.Command("make", "uninstall")
-		_, _ = utils.Run(cmd)
+		if installerPath != "" {
+			By("deleting the installer's resources")
+			cmd = exec.Command("kubectl", "delete", "-f", installerPath, "--ignore-not-found")
+			_, _ = utils.Run(cmd)
+		} else {
+			By("undeploying the controller-manager")
+			cmd = exec.Command("make", "undeploy")
+			_, _ = utils.Run(cmd)
+
+			By("uninstalling CRDs")
+			cmd = exec.Command("make", "uninstall")
+			_, _ = utils.Run(cmd)
+		}
 
 		By("removing manager namespace")
 		cmd = exec.Command("kubectl", "delete", "ns", namespace)
@@ -267,6 +288,19 @@ var _ = Describe("Manager", Ordered, func() {
 		})
 
 		// +kubebuilder:scaffold:e2e-webhooks-checks
+
+		It("should accept the sample Widget", func() {
+			By("applying the sample Widget")
+			cmd := exec.Command("kubectl", "apply", "-f", sampleWidget)
+			_, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to apply the sample Widget")
+
+			By("reading the sample Widget back")
+			cmd = exec.Command("kubectl", "get", "-f", sampleWidget, "-o", "jsonpath={.spec.foo}")
+			output, err := utils.Run(cmd)
+			Expect(err).NotTo(HaveOccurred(), "Failed to read the sample Widget")
+			Expect(output).To(Equal("bar"), "The sample Widget's spec did not round-trip")
+		})
 
 		// TODO: Customize the e2e test suite with scenarios specific to your project.
 		// Consider applying sample/CR(s) and check their status and/or verifying

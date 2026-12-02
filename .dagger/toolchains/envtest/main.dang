@@ -51,4 +51,10 @@ type Envtest {
       .withExec(["sh", "-c", "mkdir -p /out && tar -xzf /in/envtest.tar.gz -C /out --strip-components=2"])
       .directory("/out")
   }
+
+  """envtest's control plane is the Kubernetes go.mod's k8s.io modules are built for (same minor)."""
+  pub matchesGoMod(ws: Workspace!): Void @check {
+    let v = (resolved(ws)[0] ?? "").trimPrefix("v")
+    misePin.assertKubeMinor(ws, tool: "envtest", version: v, minor: v.split(".")[1] ?? "")
+  }
 }

@@ -65,4 +65,23 @@ type MisePin {
     }
     version
   }
+
+  """The Kubernetes minor of the k8s.io modules a go.mod requires (`k8s.io/apimachinery v0.34.1` is "34"), or ""
+  when it requires none."""
+  pub kubeMinorOf(gomod: String!): String! {
+    let m = gomod.match(`k8s\.io/(?:apimachinery|api|client-go) v0\.(\d+)\.`)
+    if (m == null) { "" } else { m!.captures[0] ?? "" }
+  }
+
+  """Fail unless `tool`, which targets Kubernetes minor `minor`, matches the workspace go.mod's k8s.io modules.
+  Passes when there is no go.mod or it requires no k8s.io module."""
+  pub assertKubeMinor(ws: Workspace!, tool: String!, version: String!, minor: String!): Void {
+    let dir = ws.directory(".", include: ["go.mod"])
+    let want = if (dir.glob("go.mod").isEmpty) { "" } else { kubeMinorOf(dir.file("go.mod").contents) }
+    if (want != "" and want != minor) {
+      raise tool + " " + version + " targets Kubernetes 1." + minor + ", but go.mod's k8s.io modules are 1." + want +
+        " (v0." + want + ".x): bump " + tool + " to the 1." + want + " line, or go.mod to 1." + minor
+    }
+    null
+  }
 }

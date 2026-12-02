@@ -35,4 +35,14 @@ type ControllerGen {
       .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@v" + (resolved(ws)[0] ?? "").trimPrefix("v")])
       .file("/out/controller-gen")
   }
+
+  """controller-gen is built against the Kubernetes minor go.mod's k8s.io modules are at, read from
+  controller-tools' own go.mod at the resolved tag, so its generated CRDs and RBAC match the APIs in use."""
+  pub matchesGoMod(ws: Workspace!): Void @check {
+    let v = "v" + (resolved(ws)[0] ?? "").trimPrefix("v")
+    let upstream = http(url: "https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/" + v + "/go.mod").contents
+    let minor = misePin.kubeMinorOf(upstream)
+    if (minor == "") { raise "controller-tools " + v + " go.mod requires no k8s.io module; cannot compare" }
+    misePin.assertKubeMinor(ws, tool: "controller-gen", version: v, minor: minor)
+  }
 }
