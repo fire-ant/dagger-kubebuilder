@@ -1,5 +1,6 @@
-// Package daggerkubebuilder holds the repository-wide generators: `make generate` and `make manifests`
-// as go:generate directives, so dagger.io/go's generate/stale gate covers the CRDs, RBAC and webhook manifests.
+// Package daggerkubebuilder holds the repository-wide generators: kubebuilder's `make generate` and `make manifests`
+// as go:generate directives, run by `dagger generate -y`, so dagger.io/go's generate/stale gate covers the CRDs, RBAC
+// and webhook manifests.
 package daggerkubebuilder
 
 //go:generate controller-gen object:headerFile="hack/boilerplate.go.txt" paths=./...

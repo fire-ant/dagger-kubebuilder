@@ -2,7 +2,7 @@
 kustomize: the manifest renderer behind `make build-installer`.
 
 `version` overrides it (`.env`: KUSTOMIZE_VERSION); otherwise mise.toml's `kustomize` (or
-`aqua:kubernetes-sigs/kustomize`) pin applies, then the default below (the Makefile's KUSTOMIZE_VERSION). The
+`aqua:kubernetes-sigs/kustomize`) pin applies, then the default below (kubebuilder's scaffolded KUSTOMIZE_VERSION). The
 default tarballs are sha256-pinned. Any other version is checked against the release's checksums.txt: an
 integrity check against the publisher's own file, not a pin.
 """

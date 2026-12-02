@@ -1,18 +1,23 @@
 """
-kubebuilder: the controller's artifacts, its end-to-end test and its release, replacing the Makefile's
-docker-build, docker-buildx, docker-push, build-installer and test-e2e targets.
+kubebuilder: the controller's artifacts, tests, dev cluster and release. It replaces kubebuilder's scaffolded
+Makefile and Dockerfile (both removed): docker-build, docker-buildx, docker-push, build-installer, install, deploy,
+fmt and test-e2e; the host-side steps (install, deploy, run, lint-fix) are mise tasks built on these functions.
 
 Its inputs are wired settings: the manager binaries are dagger.io/go's builds of the `cmd` package (one link for
 the engine's platform, one per release platform), so there is one build path; the Go base, kustomize, k3s, gh and
 chainsaw come from their modules, which resolve their own versions.
 
-  - `image`             the distroless controller image (Dockerfile final stage) for the engine's platform;
+  - `image`             the distroless controller image (the scaffolded Dockerfile's final stage) for the engine's platform;
   - `images`            what `publish` pushes: `image` by default, or with `--env multiarch` one image per
                         platform, cross-compiled: no QEMU, no buildx;
   - `installer`         `make build-installer`: kustomize's config/default with the image set, as one YAML;
+  - `crds`              the CRDs alone (`make install` applies them; `mise run install`);
+  - `fmt`               `make fmt` as a generator: `dagger generate -y` formats, `dagger check` gates;
   - `publish`           push `images` as one multi-platform image; returns the pushed reference with its digest;
   - `e2e`               the scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster, with the image
                         served from an in-graph registry: no kind, no docker, no host kubeconfig;
+  - `dev-cluster`       a local k3s with the controller deployed (or only its CRDs), exposed to your host with
+                        `up --ports 6443:6443`; `dev-kubeconfig` gives your kubectl access (`mise run cluster:up`);
   - `integration`       the Chainsaw tests in test/chainsaw against the same kind of cluster, with the
                         installer applied: declarative, black-box tests a project adds as YAML;
   - `release-rehearsal` the release against an in-graph registry: both platforms pushed, the index and each
@@ -47,7 +52,7 @@ type Kubebuilder {
   """Chainsaw for integration: `dag://chainsaw/binary` (the chainsaw toolchain resolves its version)."""
   chainsaw: File!
 
-  """Runtime image (Dockerfile final stage: gcr.io/distroless/static:nonroot), a multi-platform index."""
+  """Runtime image (the scaffolded Dockerfile's final stage: gcr.io/distroless/static:nonroot), a multi-platform index."""
   let runtimeImage: String! = "gcr.io/distroless/static:nonroot@sha256:8ce6dd87e9823c5b48dcfb2c8604714ccb351ce59607327bcc4957448da279b5"
 
   """Small shell image for tool containers."""
@@ -106,6 +111,30 @@ type Kubebuilder {
       .file("/install.yaml")
   }
 
+  """The CRDs alone, as one YAML (`kustomize build config/crd`): what `make install` applied. Apply it with
+  `mise run install`."""
+  pub crds(ws: Workspace!): File! {
+    container
+      .from(alpineImage)
+      .withFile("/usr/local/bin/kustomize", kustomize)
+      .withDirectory("/src/config", ws.directory("config"))
+      .withWorkdir("/src")
+      .withExec(["sh", "-c", "kustomize build config/crd > /crds.yaml"])
+      .file("/crds.yaml")
+  }
+
+  """`make fmt`: gofmt every Go file in the workspace. As a generator, `dagger generate -y` applies it and
+  `dagger check` fails while any file is unformatted."""
+  pub fmt(ws: Workspace!): Changeset! @generate {
+    let before = ws.directory(".", include: ["**/*.go"], exclude: ["bin/**", ".dagger/**"])
+    goBase
+      .withDirectory("/src", before)
+      .withWorkdir("/src")
+      .withExec(["sh", "-c", "find . -name '*.go' -print0 | xargs -0 -r gofmt -w"])
+      .directory("/src")
+      .changes(before)
+  }
+
   """Push `images` to `address` as one multi-platform image: `make docker-push` / `docker-buildx`. Credentials
   are optional (a registry the engine is already logged in to needs none). Returns `address@sha256:<digest>`."""
   pub publish(address: String!, username: String = null, password: Secret = null): String! {
@@ -113,6 +142,34 @@ type Kubebuilder {
       container.withRegistryAuth(address: address, username: username ?? "", secret: password!)
     }
     base.publish(address: address, platformVariants: images)
+  }
+
+  """Push the image to `registry` as `ref` with crane (the engine cannot push to a service); returns ref@digest."""
+  let pushTo(registry: Service!, ref: String!, run: String!): String! {
+    container
+      .from(craneImage)
+      .withServiceBinding("registry", registry)
+      .withFile("/image.tar", image.asTarball)
+      .withEnvVariable("RUN", run)
+      .withExec(["crane", "push", "--insecure", "/image.tar", ref])
+      .stdout
+      .trimSpace
+  }
+
+  """A k3s server that pulls from `registry` through a plain-HTTP mirror, writes its admin kubeconfig to `kube`, and
+  applies every YAML in `manifests` at start (k3s's auto-deploy directory)."""
+  let k3sServer(registry: Service!, pushed: String!, kube: CacheVolume!, manifests: Directory!): Service! {
+    k3s
+      .withServiceBinding("registry", registry)
+      .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
+      .withDirectory("/var/lib/rancher/k3s/server/manifests", manifests)
+      .withNewFile("/usr/bin/k3s-e2e.sh", k3sEntry, permissions: 493)
+      .withMountedCache("/kube", kube)
+      .withMountedTemp("/var/lib/kubelet")
+      .withMountedTemp("/var/log")
+      .withEnvVariable("PUSHED", pushed)
+      .withExposedPort(6443)
+      .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
   }
 
   """`client` connected to an ephemeral k3s cluster that can pull this build's image: the image is pushed to an
@@ -124,25 +181,7 @@ type Kubebuilder {
     # The server writes its admin kubeconfig here; the client reads it. Keyed per run, so no state leaks.
     let kube = cacheVolume("kubebuilder-e2e-kube-" + run)
     let registry = container.from(registryImage).withExposedPort(5000).asService
-    # Push the image into the registry; k3s pulls it from there through a plain-HTTP mirror.
-    let pushed = container
-      .from(craneImage)
-      .withServiceBinding("registry", registry)
-      .withFile("/image.tar", image.asTarball)
-      .withEnvVariable("RUN", run)
-      .withExec(["crane", "push", "--insecure", "/image.tar", ref])
-      .stdout
-      .trimSpace
-    let server = k3s
-      .withServiceBinding("registry", registry)
-      .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
-      .withNewFile("/usr/bin/k3s-e2e.sh", k3sEntry, permissions: 493)
-      .withMountedCache("/kube", kube)
-      .withMountedTemp("/var/lib/kubelet")
-      .withMountedTemp("/var/log")
-      .withEnvVariable("PUSHED", pushed)
-      .withExposedPort(6443)
-      .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
+    let server = k3sServer(registry, pushTo(registry, ref, run), kube, directory)
     client
       # k3s is a multi-call binary: named kubectl, it is the cluster's own kubectl.
       .withFile("/usr/local/bin/kubectl", k3s.file("/bin/k3s"))
@@ -154,6 +193,36 @@ type Kubebuilder {
       .withEnvVariable("E2E_INSTALLER", "/e2e/install.yaml")
       .withEnvVariable("KUBECONFIG", "/tmp/kubeconfig")
       .withEnvVariable("RUN", run)
+  }
+
+  """A local development cluster: k3s with an in-graph registry holding the controller image built from the
+  workspace, and with `deploy` (the default) the controller deployed from the installer; `deploy: false` installs
+  only the CRDs, for running the controller on your host (`mise run run`). Expose it with
+  `dagger call kubebuilder dev-cluster up --ports 6443:6443` (`mise run cluster:up` does that in the background)
+  and fetch a kubeconfig for localhost:6443 with `dev-kubeconfig`. A restart rebuilds from the current workspace."""
+  pub devCluster(ws: Workspace!, deploy: Boolean! = true): Service! @cache(policy: FunctionCachePolicy.NEVER) {
+    let ref = "registry:5000/dagger-kubebuilder:dev"
+    let registry = container.from(registryImage).withExposedPort(5000).asService
+    let manifests = directory.withFile(
+      "dagger-kubebuilder.yaml",
+      if (deploy) { installer(ws, img: ref) } else { crds(ws) },
+    )
+    k3sServer(registry, pushTo(registry, ref, UUID.v4), cacheVolume("kubebuilder-dev-kube"), manifests)
+  }
+
+  """The running dev cluster's admin kubeconfig, pointed at https://127.0.0.1:`port` (the host side of
+  `dev-cluster up --ports <port>:6443`). Waits up to two minutes for the cluster to write it."""
+  pub devKubeconfig(port: Int! = 6443): File! @cache(policy: FunctionCachePolicy.NEVER) {
+    container
+      .from(alpineImage)
+      .withMountedCache("/kube", cacheVolume("kubebuilder-dev-kube"))
+      .withEnvVariable("PORT", toString(port))
+      .withEnvVariable("RUN", UUID.v4)
+      .withExec(["sh", "-c",
+        "for i in $(seq 1 120); do [ -s /kube/config ] && break; sleep 1; done; " +
+        "[ -s /kube/config ] || { echo 'no dev cluster kubeconfig: start one with mise run cluster:up' >&2; exit 1; }; " +
+        "sed -E \"s#https://[^:/]+:6443#https://127.0.0.1:$PORT#\" /kube/config > /kubeconfig.yaml"])
+      .file("/kubeconfig.yaml")
   }
 
   """End-to-end test: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s cluster.
@@ -298,9 +367,11 @@ type Kubebuilder {
     "  xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :\n" +
     "  sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control\n" +
     "fi\n" +
+    "# A kubeconfig left by an earlier run of a persistent volume (the dev cluster) is stale: remove it first.\n" +
+    "rm -f /kube/config\n" +
     "exec k3s server --bind-address \"$(ip route | grep src | awk '{print $NF}')\" --snapshotter=native " +
     "--node-name=k3s --disable=traefik,metrics-server,local-storage --egress-selector-mode=disabled " +
-    "--tls-san=k3s --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
+    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
   }
 
   """Wait for the k3s API and its node, and write a kubeconfig that reaches the server by its service name."""

@@ -15,8 +15,8 @@ modules. The `Widget` API (`demo.example.com/v1alpha1`) is the scaffold's exampl
 - [mise](https://mise.jdx.dev/getting-started.html)
 - A container runtime for the Dagger engine (Docker, OrbStack, Podman, ...)
 
-`mise install` puts the pinned tools on the host (below). The Dagger workflow itself needs only `dagger`:
-kind, docker, setup-envtest and the Makefile's `bin/` downloads are not used.
+`mise install` puts the pinned tools on the host (below). The Dagger workflow itself needs only `dagger`: there is
+no Makefile, Dockerfile, kind or setup-envtest; the host-side steps are mise tasks (`mise tasks`).
 
 ### mise
 
@@ -87,6 +87,10 @@ mise's shims (`mise activate --shims`).
 | `go` | `1.24` | the host and the `golang` toolchain (the Go base for build, test, generate) |
 | `go:sigs.k8s.io/controller-tools/cmd/controller-gen` | `0.19.0` | the host and the `controller-gen` toolchain |
 | `kustomize` | `5.7.1` | the host and the `kustomize` toolchain (the installer) |
+| `gh` | `2.104.0` | the host and the `gh` toolchain (the GitHub release) |
+| `aqua:kyverno/chainsaw` | `0.2.15` | the host and the `chainsaw` toolchain (integration tests) |
+| `kubectl` | `1.34.13` | the host only: the dev cluster and the `install`/`deploy` tasks |
+| `golangci-lint` | `2.15.0` | the host only: `mise run lint-fix` (the lint check runs in Dagger) |
 
 ### Tool versions
 
@@ -162,20 +166,28 @@ the same commands as `make generate` and `make manifests`.
 
 ## Development
 
-| Task | Dagger | Makefile equivalent |
+kubebuilder's Makefile and Dockerfile are gone: every target is a Dagger command or, for the steps that act on
+your own kube context or source tree, a mise task built on one. The last column is the kubebuilder target each
+replaces, for readers coming from kubebuilder's docs.
+
+| Task | Command | Replaces |
 |---|---|---|
-| Regenerate deepcopy, CRDs, RBAC and webhooks | `dagger generate -y` | `make generate manifests` |
+| Regenerate deepcopy, CRDs, RBAC, webhooks and gofmt | `dagger generate -y` | `make generate manifests fmt` |
 | Tests, drift gate, golangci-lint and Staticcheck | `dagger check` | `make test lint` (no drift check) |
 | List every check | `dagger check -l --all` | |
 | Run only the tests | `dagger check --go --check=test` | |
 | Run only the linters | `dagger check --check=lint` | `make lint` |
+| Apply golangci-lint's fixes | `mise run lint-fix` | `make lint-fix` |
 | Build the manager binary | `dagger call go modules packages binary --go-module=. export --path=bin/` | `make build` |
 | Build the controller image | `dagger call kubebuilder image` | `make docker-build` |
 | Push the controller image | `dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-push` |
 | Build it for linux/amd64 and linux/arm64 | `dagger --env multiarch call kubebuilder images` | `make docker-buildx` (without the push) |
 | Push the multi-platform image | `dagger --env multiarch call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-buildx` |
 | Render the installer | `dagger call kubebuilder installer --img=<registry>/dagger-kubebuilder:tag export --path=dist/install.yaml` | `make build-installer IMG=...` |
-| Install or deploy to your cluster | the installer, then `kubectl apply -f dist/install.yaml` | `make install deploy` |
+| Local cluster with the controller deployed | `mise run cluster:up` / `mise run cluster:down` | kind + `make docker-build install deploy` |
+| Install the CRDs into your current kube context | `mise run install` / `mise run uninstall` | `make install` / `make uninstall` |
+| Deploy the controller to your current kube context | `IMG=<ref> mise run deploy` / `mise run undeploy` | `make deploy` / `make undeploy` |
+| Run the controller on your host | `mise run run` | `make run` |
 | End-to-end test on k3s | `dagger call kubebuilder e2e` | `make test-e2e` (kind) |
 | Integration tests (Chainsaw) on k3s | `dagger call kubebuilder integration` | |
 | Rehearse the release (no credentials) | `dagger call kubebuilder release-rehearsal` | |
@@ -185,11 +197,8 @@ the same commands as `make generate` and `make manifests`.
 without a `dagger generate -y` is caught. The e2e pushes the image to an in-engine registry, starts k3s 1.34
 as a Dagger service and runs kubebuilder's own Go e2e suite ([`test/e2e`](test/e2e)) against it: the manager
 runs under the restricted Pod Security profile, the metrics endpoint serves to an authorised client, and the
-sample `Widget` round-trips. The suite applies the rendered installer instead of `make deploy`, through two
-environment variables (`E2E_IMAGE`, `E2E_INSTALLER`); without them it runs the kind path as before, plus the
-sample-`Widget` spec (`make test-e2e` has not been re-run since). Nothing touches your kube context. `make run`, `make install`/`deploy` against your own
-cluster and debugger sessions stay on the host by design: they act on your kube context, which the engine
-cannot reach for a local kind cluster.
+sample `Widget` round-trips. The suite tests a build rather than making one: it requires `E2E_IMAGE` and
+`E2E_INSTALLER`, which `kubebuilder e2e` sets, and fails fast without them. Nothing touches your kube context.
 
 This repository runs on its own Dagger engine. A Dagger CLI that starts the default engine removes every
 other `dagger-engine-*` container, so two projects on different Dagger versions keep killing each other's engine
@@ -267,118 +276,57 @@ function is called; wired by default, the two cross builds were added to every e
 To make CI release multi-arch, add `--env multiarch` to the release step's `dagger` flags (it costs two
 cross-compiles on that job only), or add an arm64 runner job.
 
-## Kubebuilder workflows
+## Working with a cluster
 
-The sections below are kubebuilder's own and use the Makefile, which still works alongside Dagger. Each has a
-Dagger equivalent in the Development table above.
-
-### Prerequisites (Makefile)
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
-
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
+kubebuilder's own docs deploy with kind and the Makefile. Here a cluster is a Dagger service: k3s, exposed on
+localhost, with the controller built from your working tree already deployed. Your pinned `kubectl` (mise) talks to
+it like any cluster; no kind, docker build or image push is involved.
 
 ```sh
-make docker-build docker-push IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
-
-**Install the CRDs into the cluster:**
-
-```sh
-make install
-```
-
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
-
-```sh
-make deploy IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
-
-```sh
-kubectl apply -k config/samples/
-```
-
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
-
-```sh
+mise run cluster:up                        # builds the image, starts k3s in the background, waits for the manager
+export KUBECONFIG=$PWD/.kube/dev.yaml
+kubectl apply -k config/samples/           # create instances of your API
+kubectl get widgets,configmaps
 kubectl delete -k config/samples/
+mise run cluster:down
 ```
 
-**Delete the APIs(CRDs) from the cluster:**
+- **Iterate.** The cluster runs the image built when it started: after a code change, `mise run cluster:down` and
+  `mise run cluster:up` again (a warm engine rebuilds only what changed).
+- **Run the controller on your host instead**, for a debugger or fast restarts: `DEPLOY=false mise run cluster:up`
+  installs only the CRDs, then `mise run run` (with `KUBECONFIG` as above) runs the manager against it.
+- **Another port**: `DEV_CLUSTER_PORT=7443 mise run cluster:up`. The build and service output goes to
+  `.kube/dev-cluster.log`. Under the hood, `cluster:up` runs `dagger call kubebuilder dev-cluster up --ports 6443:6443`
+  in the background and `dagger call kubebuilder dev-kubeconfig` for the kubeconfig.
+
+**Your own cluster** (kind, a cloud cluster) works through your current kube context:
 
 ```sh
-make uninstall
+dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag   # push an image it can pull
+mise run install                                       # CRDs only
+IMG=<registry>/dagger-kubebuilder:tag mise run deploy  # CRDs, RBAC and the manager
+mise run undeploy && mise run uninstall
 ```
 
-**UnDeploy the controller from the cluster:**
+> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin privileges or be logged in
+> as admin.
 
-```sh
-make undeploy
-```
+**kubebuilder's scaffolding commands** run `make generate` by default. Pass `--make=false` and regenerate with
+Dagger instead: `kubebuilder create api --group demo --version v1alpha1 --kind Gadget --make=false && dagger generate -y`.
+`kubebuilder edit`/`alpha generate` re-scaffold a Makefile and Dockerfile; delete them again.
 
-## Project Distribution
+## Project distribution
 
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-2. Using the installer
-
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/dagger-kubebuilder/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
-
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
+- **A YAML bundle.** `dagger call kubebuilder installer --img=<registry>/dagger-kubebuilder:tag export
+  --path=dist/install.yaml`, or tag a release and let [Releasing](#releasing) attach a digest-pinned `install.yaml`
+  to the GitHub release; users run `kubectl apply -f <URL>`.
+- **A Helm chart.** `kubebuilder edit --plugins=helm/v2-alpha` generates `dist/chart` (alpha; re-run with `--force`
+  after API changes and re-apply any custom values). Not wired into Dagger yet.
 
 ## Contributing
 
-**NOTE:** Run `make help` for more information on all potential `make` targets
+`mise tasks` lists the host-side tasks, `dagger call kubebuilder --help` the Dagger functions, and `dagger check -l` the
+checks.
 
 More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
 

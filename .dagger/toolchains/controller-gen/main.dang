@@ -2,7 +2,7 @@
 controller-gen: the controller-tools code and manifest generator.
 
 `version` overrides it (`.env`: CONTROLLER_GEN_VERSION); otherwise mise.toml's
-`go:sigs.k8s.io/controller-tools/cmd/controller-gen` pin applies, then the default below (the Makefile's
+`go:sigs.k8s.io/controller-tools/cmd/controller-gen` pin applies, then the default below (kubebuilder's scaffolded
 CONTROLLER_TOOLS_VERSION). The default is controller-tools' released binary, sha256-pinned; any other version is
 built with `go install` (controller-tools publishes no checksum file), so the Go checksum database verifies it. The
 release binary keeps a Go compile of controller-tools and its Kubernetes dependencies out of every cold build.
