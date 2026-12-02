@@ -41,5 +41,13 @@ runs:
         else
           echo "No cached engine state: starting cold" | tee -a "$GITHUB_STEP_SUMMARY"
         fi
+        # Engine GC for a CI runner. By default the engine garbage-collects after every session until 20% of the disk
+        # is free, which a hosted runner never has: it pruned nearly everything after each call, so calls in one job
+        # did not reuse each other's work and the saved state was ~100 MB. Keep up to 16 GB, never prune below 12 GB.
+        # The CLI mounts this file into the engine it provisions (/etc/dagger/engine.json).
+        mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}/dagger"
+        echo '{"gc": {"minFreeSpace": "1GB", "reservedSpace": "12GB", "maxUsedSpace": "16GB"}}' \
+          > "${XDG_CONFIG_HOME:-$HOME/.config}/dagger/engine.json"
+        echo "Runner disk: $(df -h / | awk 'NR==2 {print $4 " free of " $2}')" | tee -a "$GITHUB_STEP_SUMMARY"
         # The CLI provisions this engine on first use; cleanup=false keeps the container (and volume) for a later save.
         echo "DAGGER_ENGINE=image://registry.dagger.io/engine:${VERSION}?container=dagger-ci-engine&volume=dagger-engine-state&cleanup=false" >> "$GITHUB_ENV"
