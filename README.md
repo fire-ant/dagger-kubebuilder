@@ -181,6 +181,7 @@ replaces, for readers coming from kubebuilder's docs.
 | Build the manager binary | `dagger call go modules packages binary --go-module=. export --path=bin/` | `make build` |
 | Build the controller image | `dagger call kubebuilder image` | `make docker-build` |
 | Push the controller image | `dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-push` |
+| Load it into your host's image store (and kind) | `IMG=<name> [KIND_CLUSTER=<name>] mise run image:load` | `make docker-build` + `kind load docker-image` |
 | Build it for linux/amd64 and linux/arm64 | `dagger --env multiarch call kubebuilder images` | `make docker-buildx` (without the push) |
 | Push the multi-platform image | `dagger --env multiarch call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-buildx` |
 | Render the installer | `dagger call kubebuilder installer --img=<registry>/dagger-kubebuilder:tag export --path=dist/install.yaml` | `make build-installer IMG=...` |
@@ -299,12 +300,19 @@ mise run cluster:down
   `.kube/dev-cluster.log`. Under the hood, `cluster:up` runs `dagger call kubebuilder dev-cluster up --ports 6443:6443`
   in the background and `dagger call kubebuilder dev-kubeconfig` for the kubeconfig.
 
-**Your own cluster** (kind, a cloud cluster) works through your current kube context:
+**Your own cluster** works through your current kube context. The cluster has to be able to pull the image:
 
 ```sh
-dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag   # push an image it can pull
-mise run install                                       # CRDs only
-IMG=<registry>/dagger-kubebuilder:tag mise run deploy  # CRDs, RBAC and the manager
+# A local cluster (kind, Docker Desktop, OrbStack): load the image into the host's image store, no registry.
+# `image:load` runs `dagger call kubebuilder image export-image --name $IMG`, then `kind load` if KIND_CLUSTER is set.
+export IMG=example.com/dagger-kubebuilder:dev
+KIND_CLUSTER=kind mise run image:load
+
+# A remote cluster: push to a registry it can pull from instead.
+dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag && export IMG=<registry>/dagger-kubebuilder:tag
+
+mise run install                     # CRDs only
+mise run deploy                      # CRDs, RBAC and the manager, with $IMG
 mise run undeploy && mise run uninstall
 ```
 

@@ -50,6 +50,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | (none: version drift) | `dagger check` → `{envtest,k3s,controller-gen}/matches-go-mod` | Fails when a tool's Kubernetes minor differs from go.mod's `k8s.io` modules; verified with 1.33 overrides of all three |
 | `install` / `uninstall` | `mise run install` / `uninstall`: `kubebuilder crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
 | `deploy` / `undeploy` | `IMG=... mise run deploy` / `undeploy`: `kubebuilder installer`, applied with the pinned kubectl | Verified on kind: manager rolled out, sample reconciled |
+| `docker-build` + `kind load` | `IMG=... KIND_CLUSTER=... mise run image:load`: `Container.exportImage` into the host image store, then `kind load` | Verified on kind: loaded, deployed, rolled out; no registry |
 | `run` | `mise run run`: `dagger generate -y`, then `go run ./cmd/main.go` against your kube context | Verified against the dev cluster with `DEPLOY=false` |
 | kind + `docker-build`/`install`/`deploy` for local work | `mise run cluster:up` → `kubebuilder dev-cluster` (k3s service, `up --ports 6443:6443`) + `dev-kubeconfig` | Verified: host kubectl 1.34.13 against k3s 1.34.13, `kubectl apply -k config/samples` reconciled by the deployed controller |
 

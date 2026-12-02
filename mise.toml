@@ -47,6 +47,16 @@ run = "mkdir -p dist && dagger call kubebuilder crds export --path=dist/crds.yam
 description = "Remove the CRDs from the cluster of your current kube context (make uninstall)"
 run = "mkdir -p dist && dagger call kubebuilder crds export --path=dist/crds.yaml && kubectl delete --ignore-not-found -f dist/crds.yaml"
 
+[tasks."image:load"]
+description = "Load the controller image into your host's image store as $IMG (and into kind cluster $KIND_CLUSTER, if set)"
+run = '''
+set -eu
+img=${IMG:-example.com/dagger-kubebuilder:dev}
+dagger call kubebuilder image export-image --name "$img"
+echo "loaded $img into the host image store"
+if [ -n "${KIND_CLUSTER:-}" ]; then kind load docker-image "$img" --name "$KIND_CLUSTER"; fi
+'''
+
 [tasks.deploy]
 description = "Deploy the controller with image $IMG to your current kube context (make deploy IMG=...)"
 run = "mkdir -p dist && dagger call kubebuilder installer --img=\"${IMG:-controller:latest}\" export --path=dist/install.yaml && kubectl apply --server-side -f dist/install.yaml"
