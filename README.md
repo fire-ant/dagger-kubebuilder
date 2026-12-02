@@ -246,7 +246,10 @@ of the same, and the downloads. Three things keep CI warm and small:
   to the GitHub Actions cache. Every CI job, pull requests included, first runs
   [`.github/actions/dagger-engine`](.github/actions/dagger-engine/action.yml): it restores the newest entry for the
   pinned Dagger version into a Docker volume and points `DAGGER_ENGINE` at an engine on it, so only what a change
-  touches rebuilds. Pull requests only restore. A miss, or a new Dagger version, means building cold. The job
+  touches rebuilds. Pull requests only restore. The action also gives the engine a CI disk policy
+  (`~/.config/dagger/engine.json`, which the CLI mounts into the engine it starts): by default the engine
+  garbage-collects after every call until 20% of the disk is free, which a hosted runner never has, so it would
+  discard its own work between calls. A miss, or a new Dagger version, means building cold. The job
   summaries report the state's size and the restore time. GitHub keeps 10 GB of cache per repository and evicts
   entries unused for 7 days.
 - **Wire only what every function needs.** A module constructs, and so builds, all its wired settings for any
