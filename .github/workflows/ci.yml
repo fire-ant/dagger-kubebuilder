@@ -109,21 +109,14 @@ jobs:
         with:
           version: ${{ env.DAGGER_VERSION }}
           verb: check
+      # dagger-for-github is used once: a second use in the same job runs `dagger --silent version` to detect the
+      # installed CLI, which v1.0 rejects. The step above installed the CLI on PATH; call it directly.
       - name: dagger call kubebuilder test
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder test
+        run: dagger call kubebuilder test
       - name: dagger call kubebuilder e2e
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder e2e
+        run: dagger call kubebuilder e2e
       - name: dagger call kubebuilder integration
-        uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
-        with:
-          version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder integration
+        run: dagger call kubebuilder integration
       - name: Pack the engine state
         env:
           ARCHIVE: ${{ runner.temp }}/dagger-engine-state.tar.zst
