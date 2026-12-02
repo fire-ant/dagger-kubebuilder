@@ -386,7 +386,12 @@ type Kubebuilder {
     "rm -f /kube/config\n" +
     "exec k3s server --bind-address \"$(ip route | grep src | awk '{print $NF}')\" --snapshotter=native " +
     "--node-name=k3s --disable=traefik,metrics-server,local-storage --egress-selector-mode=disabled " +
-    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/config --write-kubeconfig-mode=644\n"
+    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/config --write-kubeconfig-mode=644 " +
+    # A throwaway cluster on the engine's disk: the kubelet's default eviction thresholds (10-15% free) read the
+    # host's disk, and a CI runner with a warm engine cache falls under them, tainting the node with disk-pressure
+    # so nothing schedules. Evict only when the disk is truly full, and never garbage-collect images.
+    "'--kubelet-arg=eviction-hard=imagefs.available<1%,nodefs.available<1%' " +
+    "--kubelet-arg=image-gc-high-threshold=100 --kubelet-arg=image-gc-low-threshold=99\n"
   }
 
   """Wait for the k3s API and its node, and write a kubeconfig that reaches the server by its service name."""
