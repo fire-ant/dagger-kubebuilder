@@ -17,7 +17,7 @@ release the Makefile never had. It uses the upstream `dagger.io/go` modules wher
 | `.dagger/modules/kubebuilder` | `image`, `images`, `installer`, `publish`, `e2e`, `release-rehearsal`, `release`, with the managers (engine platform; linux/amd64 and linux/arm64 under `--env multiarch`), Go base, kustomize, k3s and gh wired in; the runtime, registry and crane images by digest |
 | `generate.go` | `make generate` and `make manifests` as root `//go:generate controller-gen ... paths=./...` directives |
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
-| `.github/workflows/ci.yml` | `dagger check`, `dagger call kubebuilder e2e` and `dagger call kubebuilder release-rehearsal` through `dagger/dagger-for-github` |
+| `.github/workflows/ci.yml` | `dagger check` and `dagger call kubebuilder` `test`, `e2e`, `integration` through `dagger/dagger-for-github`, each on the cached engine state; on main, `engine cache` refreshes that state |
 | `.github/workflows/release.yml` | On a `v*` tag: all of ci.yml, then `dagger call kubebuilder release` (GHCR + GitHub release) |
 | `test/chainsaw` | Chainsaw integration tests: the manager is available; a Widget's create, update, drift repair and deletion |
 | `internal/controller` | A deliberately minimal reconciler (owned ConfigMap mirroring `spec.foo`, `Available` condition) so every test layer has behaviour to check; not a goal in itself |
@@ -45,7 +45,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | `build-installer` | `dagger call kubebuilder installer --img=...` | Byte-identical to `make build-installer IMG=...`; accepts `repo:tag@sha256:...`; does not edit `config/manager/kustomization.yaml` |
 | `test-e2e` | `dagger call kubebuilder e2e` | Runs the scaffolded Go suite on k3s 1.34: 3/3 specs (manager running under restricted PSS, metrics endpoint serving to an authorised client, sample `Widget` round-trip) |
 | (none) | `dagger call kubebuilder integration` | Passes: 2 Chainsaw tests on k3s (manager available; Widget create, update, drift repair, delete + GC). Verified to fail on a wrong assertion |
-| (none) | `dagger call kubebuilder release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry; in CI on every PR |
+| (none) | `dagger call kubebuilder release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry. Local only: CI no longer runs it; the real release runs on a `v*` tag |
 | (none) | `release.yml` → `dagger call kubebuilder release` | Publish to GHCR, installer pinned to the pushed digest, GitHub release with `install.yaml` (via the `gh` toolchain). Version guard verified; not yet run against GitHub (no tag pushed) |
 | (none: version drift) | `dagger check` → `{envtest,k3s,controller-gen}/matches-go-mod` | Fails when a tool's Kubernetes minor differs from go.mod's `k8s.io` modules; verified with 1.33 overrides of all three |
 | `install` / `uninstall` | `mise run install` / `uninstall`: `kubebuilder crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
@@ -70,9 +70,9 @@ Remaining, by design or by a Dagger limitation:
   them by default added about 80s locally to every kubebuilder call, more on a 2-core runner.
 - **CI builds cold.** GitHub-hosted runners start with an empty engine; caching across jobs needs Dagger Cloud or a
   persistent engine (README, "CI speed").
-- **The release has not run against GitHub yet.** The rehearsal covers the image push and the digest-pinned
-  installer, and `release` rejects a non-semver version before pushing, but the GHCR push with `GITHUB_TOKEN` and
-  `gh release create` run only when the first `v*` tag is pushed.
+- **The release has not run against GitHub yet.** CI does not rehearse it; `release` rejects a non-semver version
+  before pushing, but the GHCR push with `GITHUB_TOKEN` and `gh release create` run only when the first `v*` tag is
+  pushed. `release-rehearsal` covers the image push and digest-pinned installer locally.
 - **No SBOM, provenance or signing.** cosign keyless signing (GitHub OIDC) and a syft SBOM fit as two more mise-pinned
   toolchains plus a step in `release`. A Helm chart is left out while kubebuilder's helm plugin is alpha.
 - **The in-graph registries use crane, not `Container.publish`.** The engine performs `publish` itself: it cannot
