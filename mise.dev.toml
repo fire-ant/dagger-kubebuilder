@@ -10,11 +10,19 @@
 DAGGER_ENGINE = "image://registry.dagger.io/engine:v{{vars.dagger}}?container=dagger-kubebuilder-engine-v{{vars.dagger}}&volume=dagger-kubebuilder-engine-v{{vars.dagger}}&cleanup=false"
 
 [shell_alias]
-# Tests, the generated-files drift gate, golangci-lint and Staticcheck.
+# Target platform switch for the controller image: set KUBEBUILDER_PLATFORM to amd64, arm64 or multiarch and every
+# `dagger` command in this directory runs with `--env $KUBEBUILDER_PLATFORM` (the overlays of the same names in
+# dagger.toml); unset, images and releases are for your engine's own platform. `export` it for a session, or put
+# it in a gitignored mise.local.toml [env] to keep it. Tests and checks are unaffected: they run natively.
+dagger = 'command dagger ${KUBEBUILDER_PLATFORM:+--env=$KUBEBUILDER_PLATFORM}'
+# The static gates: gofmt, golangci-lint, Staticcheck, the generated-files drift gate, version coupling.
 dcheck = "dagger check"
+# Unit tests (envtest).
+dtest = "dagger call kubebuilder test"
 # Regenerate deepcopy, CRDs, RBAC and webhooks.
 dgen = "dagger generate -y"
 # Deploy the controller to an ephemeral k3s cluster inside the engine.
 de2e = "dagger call kubebuilder e2e"
+dint = "dagger call kubebuilder integration"
 # Each toolchain's resolved version and where it came from (setting, mise.toml or default).
-dversions = "for t in golang controller-gen envtest kustomize k3s gh; do printf '%-15s ' $t; dagger call $t resolved-version; done"
+dversions = "for t in golang controller-gen envtest kustomize k3s gh chainsaw; do printf '%-15s ' $t; dagger call $t resolved-version; done"

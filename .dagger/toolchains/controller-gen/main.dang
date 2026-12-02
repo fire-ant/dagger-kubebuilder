@@ -2,14 +2,18 @@
 controller-gen: the controller-tools code and manifest generator.
 
 `version` overrides it (`.env`: CONTROLLER_GEN_VERSION); otherwise mise.toml's
-`go:sigs.k8s.io/controller-tools/cmd/controller-gen` pin applies, then the default below (the Makefile's
-CONTROLLER_TOOLS_VERSION). Built with `go install`, so every version is verified by the Go checksum database.
+`go:sigs.k8s.io/controller-tools/cmd/controller-gen` pin applies, then the default below (kubebuilder's scaffolded
+CONTROLLER_TOOLS_VERSION). The default is controller-tools' released binary, sha256-pinned; any other version is
+built with `go install` (controller-tools publishes no checksum file), so the Go checksum database verifies it. The
+release binary keeps a Go compile of controller-tools and its Kubernetes dependencies out of every cold build.
 """
 type ControllerGen {
   """controller-tools version, e.g. "v0.19.0". Null: mise.toml, then the default."""
   version: String = null
 
   let defaultVersion: String! = "v0.19.0"
+  let defaultArm64: String! = "sha256:50dc28b10d4080e0bc547f8de91b26054fd58d51147f5cb36fd632400a3c5f4f"
+  let defaultAmd64: String! = "sha256:5df5d2cced0621d7d8d8040ef20482f5c6e2ced32f1b1ad825f1bdf52f433161"
   """The builder image; GOTOOLCHAIN=auto fetches a newer Go if a controller-tools release requires one."""
   let builderImage: String! = "golang:1.24-alpine@sha256:8bee1901f1e530bfb4a7850aa7a479d17ae3a18beb6e09064ed54cfd245b7191"
 
@@ -23,8 +27,27 @@ type ControllerGen {
     "v" + (r[0] ?? "").trimPrefix("v") + " (" + (r[1] ?? "") + ")"
   }
 
+  let arch: String! {
+    let p = toString(defaultPlatform).trim("\"")
+    if (p.hasSuffix("arm64")) { "arm64" } else { "amd64" }
+  }
+
   """The controller-gen binary for the engine's platform."""
   pub binary(ws: Workspace!): File! {
+    let v = "v" + (resolved(ws)[0] ?? "").trimPrefix("v")
+    if (v == defaultVersion) {
+      http(
+        url: "https://github.com/kubernetes-sigs/controller-tools/releases/download/" + v + "/controller-gen-linux-" + arch,
+        checksum: if (arch == "arm64") { defaultArm64 } else { defaultAmd64 },
+        permissions: 493,
+      )
+    } else {
+      built(v)
+    }
+  }
+
+  """`go install` of controller-gen at `v`, for versions other than the default."""
+  let built(v: String!): File! {
     Dagger.container
       .from(builderImage)
       .withMountedCache("/go/pkg/mod", cacheVolume("controller-gen-gomod"))
@@ -32,7 +55,7 @@ type ControllerGen {
       .withEnvVariable("CGO_ENABLED", "0")
       .withEnvVariable("GOBIN", "/out")
       .withEnvVariable("GOTOOLCHAIN", "auto")
-      .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@v" + (resolved(ws)[0] ?? "").trimPrefix("v")])
+      .withExec(["go", "install", "sigs.k8s.io/controller-tools/cmd/controller-gen@" + v])
       .file("/out/controller-gen")
   }
 

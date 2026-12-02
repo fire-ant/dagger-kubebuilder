@@ -66,23 +66,10 @@ var _ = Describe("Manager", Ordered, func() {
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to label namespace with restricted policy")
 
-		if installerPath != "" {
-			By("applying the rendered installer (CRDs, RBAC and the controller-manager)")
-			cmd = exec.Command("kubectl", "apply", "-f", installerPath)
-			_, err = utils.Run(cmd)
-			Expect(err).NotTo(HaveOccurred(), "Failed to apply the installer")
-			return
-		}
-
-		By("installing CRDs")
-		cmd = exec.Command("make", "install")
+		By("applying the rendered installer (CRDs, RBAC and the controller-manager)")
+		cmd = exec.Command("kubectl", "apply", "-f", installerPath)
 		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
-
-		By("deploying the controller-manager")
-		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", projectImage))
-		_, err = utils.Run(cmd)
-		Expect(err).NotTo(HaveOccurred(), "Failed to deploy the controller-manager")
+		Expect(err).NotTo(HaveOccurred(), "Failed to apply the installer")
 	})
 
 	// After all tests have been executed, clean up by undeploying the controller, uninstalling CRDs,
@@ -96,19 +83,9 @@ var _ = Describe("Manager", Ordered, func() {
 		cmd = exec.Command("kubectl", "delete", "-f", sampleWidget, "--ignore-not-found")
 		_, _ = utils.Run(cmd)
 
-		if installerPath != "" {
-			By("deleting the installer's resources")
-			cmd = exec.Command("kubectl", "delete", "-f", installerPath, "--ignore-not-found")
-			_, _ = utils.Run(cmd)
-		} else {
-			By("undeploying the controller-manager")
-			cmd = exec.Command("make", "undeploy")
-			_, _ = utils.Run(cmd)
-
-			By("uninstalling CRDs")
-			cmd = exec.Command("make", "uninstall")
-			_, _ = utils.Run(cmd)
-		}
+		By("deleting the installer's resources")
+		cmd = exec.Command("kubectl", "delete", "-f", installerPath, "--ignore-not-found")
+		_, _ = utils.Run(cmd)
 
 		By("removing manager namespace")
 		cmd = exec.Command("kubectl", "delete", "ns", namespace)

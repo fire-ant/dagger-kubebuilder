@@ -15,8 +15,8 @@ modules. The `Widget` API (`demo.example.com/v1alpha1`) is the scaffold's exampl
 - [mise](https://mise.jdx.dev/getting-started.html)
 - A container runtime for the Dagger engine (Docker, OrbStack, Podman, ...)
 
-`mise install` puts the pinned tools on the host (below). The Dagger workflow itself needs only `dagger`:
-kind, docker, setup-envtest and the Makefile's `bin/` downloads are not used.
+`mise install` puts the pinned tools on the host (below). The Dagger workflow itself needs only `dagger`: there is
+no Makefile, Dockerfile, kind or setup-envtest; the host-side steps are mise tasks (`mise tasks`).
 
 ### mise
 
@@ -52,12 +52,28 @@ Entering the directory with `MISE_ENV=dev` gives you:
 
 | | |
 |---|---|
-| `dagger`, `kubebuilder`, `go`, `controller-gen`, `kustomize` | the pinned versions on `PATH` |
+| `dagger`, `kubebuilder`, `go`, `controller-gen`, `kustomize`, `gh`, `chainsaw` | the pinned versions on `PATH` |
 | `DAGGER_ENGINE` | this repository's own engine (see [Development](#development)) |
-| `dcheck` | `dagger check`: tests, drift gate, golangci-lint, Staticcheck |
+| `dcheck` | `dagger check`: gofmt, golangci-lint, Staticcheck, drift gate, version coupling |
+| `dtest` | `dagger call kubebuilder test`: unit tests (envtest) |
 | `dgen` | `dagger generate -y`: deepcopy, CRDs, RBAC, webhooks |
 | `de2e` | `dagger call kubebuilder e2e`: the k3s end-to-end test |
+| `dint` | `dagger call kubebuilder integration`: the Chainsaw tests |
 | `dversions` | each toolchain's resolved version and its source |
+| `KUBEBUILDER_PLATFORM` switch | which platforms the controller image is built and published for (below) |
+
+**Choosing the image platform.** By default the controller image is built for your engine's platform: arm64 on
+Apple silicon, amd64 on Intel and on CI runners. To build or publish for another, set one variable:
+
+```sh
+export KUBEBUILDER_PLATFORM=amd64      # or arm64, or multiarch (both, as one image index)
+dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:dev
+```
+
+The dev layer's `dagger` alias turns it into `--env=$KUBEBUILDER_PLATFORM`, which selects the overlay of the same
+name in [`dagger.toml`](dagger.toml). Keep it across sessions in a gitignored `mise.local.toml`
+(`[env] KUBEBUILDER_PLATFORM = "amd64"`). Without the dev layer, pass `--env amd64` yourself. Tests and checks always
+run natively. Cross-compiling is a Go build, no QEMU, but it is a second full build, which is why it is opt-in.
 
 mise removes the variables and aliases when you leave the directory. Without activation, everything still works
 through `mise exec -- dagger ...` (add `-E dev` for the engine); editors that don't load your shell rc can use
@@ -72,6 +88,10 @@ mise's shims (`mise activate --shims`).
 | `go` | `1.24` | the host and the `golang` toolchain (the Go base for build, test, generate) |
 | `go:sigs.k8s.io/controller-tools/cmd/controller-gen` | `0.19.0` | the host and the `controller-gen` toolchain |
 | `kustomize` | `5.7.1` | the host and the `kustomize` toolchain (the installer) |
+| `gh` | `2.104.0` | the host and the `gh` toolchain (the GitHub release) |
+| `aqua:kyverno/chainsaw` | `0.2.15` | the host and the `chainsaw` toolchain (integration tests) |
+| `kubectl` | `1.34.13` | the host only: the dev cluster and the `install`/`deploy` tasks |
+| `golangci-lint` | `2.15.0` | the host only: `mise run lint-fix` (the lint check runs in Dagger) |
 
 ### Tool versions
 
@@ -101,6 +121,7 @@ v5.7.1 (mise.toml)
 | [`kustomize`](.dagger/toolchains/kustomize/main.dang) | kustomize binary | `kustomize`, `aqua:kubernetes-sigs/kustomize` | `KUSTOMIZE_VERSION` | `v5.7.1` |
 | [`k3s`](.dagger/toolchains/k3s/main.dang) | k3s server and kubectl for e2e | (not a mise tool) | `K3S_VERSION` | `v1.34.13-k3s1` |
 | [`gh`](.dagger/toolchains/gh/main.dang) | GitHub CLI for the release | `gh`, `aqua:cli/cli` | `GH_VERSION` | `2.104.0` |
+| [`chainsaw`](.dagger/toolchains/chainsaw/main.dang) | Chainsaw for integration tests | `aqua:kyverno/chainsaw` | `CHAINSAW_VERSION` | `0.2.15` |
 | `golangci-lint` (upstream) | golangci-lint | not read | `GOLANGCI_LINT_VERSION` | the module's |
 | `staticcheck` (upstream) | Staticcheck | not read | `STATICCHECK_VERSION` | the module's |
 
@@ -108,7 +129,7 @@ Rules worth knowing:
 
 - **Integrity.** Each default version is pinned by digest or sha256. Any other version is checked against the
   checksum file its upstream release publishes (kustomize `checksums.txt`, envtest `.sha512`, gh
-  `gh_<version>_checksums.txt`), and the build fails
+  `gh_<version>_checksums.txt`, chainsaw `checksums.txt`), and the build fails
   if that does not match or the release does not exist. controller-gen is built with `go install`, so the Go
   checksum database verifies every version. Images selected by tag (`golang`, `k3s` overrides) are pinned to a
   digest in [`dagger.lock`](dagger.lock) the first time they resolve; commit that change.
@@ -137,29 +158,40 @@ any image resolved by tag.
 | `go` | `dagger.io/go` | Discovers the Go module; runs `go test` (envtest), `go generate`, the generated-files `stale` check and `go build`. `base = dag://kubebuilder-env/base`; `config/` and `hack/boilerplate.go.txt` are mounted with the source. |
 | `golangci-lint` | `dagger.io/go/golangci-lint` | Lints with the scaffold's [`.golangci.yml`](.golangci.yml). |
 | `staticcheck` | `dagger.io/go/staticcheck` | Staticcheck rooted at [`staticcheck.conf`](staticcheck.conf) (Ginkgo/Gomega dot imports allowed). |
-| `golang`, `controller-gen`, `envtest`, `kustomize`, `k3s`, `gh` | [`.dagger/toolchains`](.dagger/toolchains) | One tool each, versioned as above. `mise-pin` is their shared mise.toml reader (a dependency, not installed). |
+| `golang`, `controller-gen`, `envtest`, `kustomize`, `k3s`, `gh`, `chainsaw` | [`.dagger/toolchains`](.dagger/toolchains) | One tool each, versioned as above. `mise-pin` is their shared mise.toml reader (a dependency, not installed). |
 | `kubebuilder-env` | [`.dagger/modules/kubebuilder-env`](.dagger/modules/kubebuilder-env/main.dang) | The Go base: `golang`, `controller-gen` and `envtest` wired in as settings, cgo off, `KUBEBUILDER_ASSETS` set. Pins nothing itself. |
-| `kubebuilder` | [`.dagger/modules/kubebuilder`](.dagger/modules/kubebuilder/main.dang) | The controller images (engine platform and linux/amd64 + linux/arm64), the installer YAML, the k3s e2e, publish and release. The managers are wired to `dagger.io/go`'s builds of `cmd` (one link per platform), the Go base from `kubebuilder-env`, and `kustomize`/`k3s`/`gh` from their toolchains. |
+| `kubebuilder` | [`.dagger/modules/kubebuilder`](.dagger/modules/kubebuilder/main.dang) | The controller image (engine platform; linux/amd64 + linux/arm64 with `--env multiarch`), the installer YAML, the k3s e2e, publish and release. The managers are wired to `dagger.io/go`'s builds of `cmd` (one link per platform), the Go base from `kubebuilder-env`, and `kustomize`/`k3s`/`gh`/`chainsaw` from their toolchains. |
 
 Generation is driven by `//go:generate controller-gen ...` directives in [`generate.go`](generate.go). They run
 the same commands as `make generate` and `make manifests`.
 
 ## Development
 
-| Task | Dagger | Makefile equivalent |
+kubebuilder's Makefile and Dockerfile are gone: every target is a Dagger command or, for the steps that act on
+your own kube context or source tree, a mise task built on one. The last column is the kubebuilder target each
+replaces, for readers coming from kubebuilder's docs.
+
+| Task | Command | Replaces |
 |---|---|---|
-| Regenerate deepcopy, CRDs, RBAC and webhooks | `dagger generate -y` | `make generate manifests` |
-| Tests, drift gate, golangci-lint and Staticcheck | `dagger check` | `make test lint` (no drift check) |
+| Regenerate deepcopy, CRDs, RBAC, webhooks and gofmt | `dagger generate -y` | `make generate manifests fmt` |
+| Static gates: gofmt, golangci-lint, Staticcheck, generated-file drift, version coupling | `dagger check` | `make lint` (no drift check) |
 | List every check | `dagger check -l --all` | |
-| Run only the tests | `dagger check --go --check=test` | |
+| Unit tests (envtest) | `dagger call kubebuilder test` | `make test` |
 | Run only the linters | `dagger check --check=lint` | `make lint` |
+| Apply golangci-lint's fixes | `mise run lint-fix` | `make lint-fix` |
 | Build the manager binary | `dagger call go modules packages binary --go-module=. export --path=bin/` | `make build` |
 | Build the controller image | `dagger call kubebuilder image` | `make docker-build` |
-| Build it for linux/amd64 and linux/arm64 | `dagger call kubebuilder images` | `make docker-buildx` (without the push) |
-| Push the multi-platform image | `dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-buildx` / `make docker-push` |
+| Push the controller image | `dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-push` |
+| Load it into your host's image store (and kind) | `IMG=<name> [KIND_CLUSTER=<name>] mise run image:load` | `make docker-build` + `kind load docker-image` |
+| Build it for linux/amd64 and linux/arm64 | `dagger --env multiarch call kubebuilder images` | `make docker-buildx` (without the push) |
+| Push the multi-platform image | `dagger --env multiarch call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag` | `make docker-buildx` |
 | Render the installer | `dagger call kubebuilder installer --img=<registry>/dagger-kubebuilder:tag export --path=dist/install.yaml` | `make build-installer IMG=...` |
-| Install or deploy to your cluster | the installer, then `kubectl apply -f dist/install.yaml` | `make install deploy` |
+| Local cluster with the controller deployed | `mise run cluster:up` / `mise run cluster:down` | kind + `make docker-build install deploy` |
+| Install the CRDs into your current kube context | `mise run install` / `mise run uninstall` | `make install` / `make uninstall` |
+| Deploy the controller to your current kube context | `IMG=<ref> mise run deploy` / `mise run undeploy` | `make deploy` / `make undeploy` |
+| Run the controller on your host | `mise run run` | `make run` |
 | End-to-end test on k3s | `dagger call kubebuilder e2e` | `make test-e2e` (kind) |
+| Integration tests (Chainsaw) on k3s | `dagger call kubebuilder integration` | |
 | Rehearse the release (no credentials) | `dagger call kubebuilder release-rehearsal` | |
 | Release | push a `v<semver>` tag (see [Releasing](#releasing)) | |
 
@@ -167,11 +199,8 @@ the same commands as `make generate` and `make manifests`.
 without a `dagger generate -y` is caught. The e2e pushes the image to an in-engine registry, starts k3s 1.34
 as a Dagger service and runs kubebuilder's own Go e2e suite ([`test/e2e`](test/e2e)) against it: the manager
 runs under the restricted Pod Security profile, the metrics endpoint serves to an authorised client, and the
-sample `Widget` round-trips. The suite applies the rendered installer instead of `make deploy`, through two
-environment variables (`E2E_IMAGE`, `E2E_INSTALLER`); without them it runs the kind path as before, plus the
-sample-`Widget` spec (`make test-e2e` has not been re-run since). Nothing touches your kube context. `make run`, `make install`/`deploy` against your own
-cluster and debugger sessions stay on the host by design: they act on your kube context, which the engine
-cannot reach for a local kind cluster.
+sample `Widget` round-trips. The suite tests a build rather than making one: it requires `E2E_IMAGE` and
+`E2E_INSTALLER`, which `kubebuilder e2e` sets, and fails fast without them. Nothing touches your kube context.
 
 This repository runs on its own Dagger engine. A Dagger CLI that starts the default engine removes every
 other `dagger-engine-*` container, so two projects on different Dagger versions keep killing each other's engine
@@ -181,13 +210,53 @@ Without it (or with `DAGGER_ENGINE= dagger ...`) the CLI uses its default engine
 After a Dagger bump, remove the previous engine: `docker rm -f dagger-kubebuilder-engine-v<old>` and
 `docker volume rm dagger-kubebuilder-engine-v<old>`.
 
+### Test layers
+
+| Layer | Where | Runs with | Tests |
+|---|---|---|---|
+| Static gates | the whole tree | `dagger check` | Not tests: gofmt, golangci-lint, Staticcheck, generated-file drift and version coupling, which fail fast on the code itself |
+| Unit (envtest) | `internal/**/*_test.go` | `dagger call kubebuilder test` | Reconcile against a real API server, no kubelet: owned objects, status, ownership |
+| Integration (Chainsaw) | [`test/chainsaw/<name>/chainsaw-test.yaml`](test/chainsaw) | `dagger call kubebuilder integration` | Black-box behaviour on a real cluster, declared in YAML: create, update, drift repair, deletion and garbage collection |
+| End-to-end (Go) | [`test/e2e`](test/e2e) | `dagger call kubebuilder e2e` | The deployment as a whole: restricted PSS, metrics endpoint, sample resource |
+
+`integration` and `e2e` share one cluster setup: k3s as a Dagger service, the image served from an in-graph
+registry, the rendered installer. `integration` applies the installer, waits for every Deployment labelled
+`control-plane: controller-manager` to be Available, then runs every Chainsaw test; Chainsaw gives each test its own
+namespace and cleans it up. Adding a test is adding a directory of YAML, with no change to the Dagger module. The
+Widget reconciler is deliberately minimal (an owned ConfigMap mirroring `spec.foo` and an `Available` condition),
+just enough behaviour for each layer to exercise; a real controller replaces it and its tests.
+
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs three jobs with the
-[Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check`,
-`dagger call kubebuilder e2e` and `dagger call kubebuilder release-rehearsal`. Its `version` must match the
-`dagger` pin in `mise.toml`. No Go, kind, docker or mise setup steps are needed on the runner: the toolchains
-read `mise.toml` from the checkout.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs five jobs with the
+[Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check`, and
+`dagger call kubebuilder` `test`, `e2e`, `integration` and `release-rehearsal`; on `main` an `engine cache` job
+also refreshes the cached engine state the others start from ([CI speed](#ci-speed)). `DAGGER_VERSION` must match
+the `dagger` pin in `mise.toml`. No Go, kind or mise setup steps are needed on the runner: the toolchains read
+`mise.toml` from the checkout.
+
+### CI speed
+
+A GitHub-hosted job starts with an empty Dagger engine, so without help every job builds cold: images,
+`dagger.io/go`'s per-package compiles of controller-runtime and its Kubernetes dependencies, the linters' analysis
+of the same, and the downloads. Three things keep CI warm and small:
+
+- **Cached engine state.** On every push to `main`, the `engine cache (main)` job restores the previous engine
+  state, runs every Dagger call CI runs on one engine, stops it, and saves its volume (GNU tar with xattrs, zstd)
+  to the GitHub Actions cache. Every CI job, pull requests included, first runs
+  [`.github/actions/dagger-engine`](.github/actions/dagger-engine/action.yml): it restores the newest entry for the
+  pinned Dagger version into a Docker volume and points `DAGGER_ENGINE` at an engine on it, so only what a change
+  touches rebuilds. Pull requests only restore. A miss, or a new Dagger version, means building cold. The job
+  summaries report the state's size and the restore time. GitHub keeps 10 GB of cache per repository and evicts
+  entries unused for 7 days.
+- **Wire only what every function needs.** A module constructs, and so builds, all its wired settings for any
+  call. Heavy optional inputs belong in an `--env` overlay (as the cross-compiled managers do) or a separate module.
+- **Prefer published, checksum-pinned binaries to source builds** for tools (controller-gen, kustomize, gh,
+  chainsaw), so a cold job compiles only the project's own code.
+
+Dagger's own answer to shared caching is a persistent engine: Dagger Cloud (`dagger check --engine=cloud`, Cloud
+Checks) or a self-hosted runner whose engine survives between jobs. See
+[Share a Go build cache in CI](https://dagger.io/learn/share-go-build-cache-ci/).
 
 ## Releasing
 
@@ -198,132 +267,84 @@ git tag v0.1.0 && git push origin v0.1.0
 [`.github/workflows/release.yml`](.github/workflows/release.yml) runs the whole of `ci.yml` for the tag, then
 `dagger call kubebuilder release`, which:
 
-1. cross-compiles the manager for linux/amd64 and linux/arm64 with `dagger.io/go` (no QEMU, no buildx) and
-   publishes both images as one multi-platform image, `ghcr.io/<owner>/<repo>:<tag>`, with the built-in
-   `GITHUB_TOKEN`;
+1. builds the manager for the runner's platform (linux/amd64 on `ubuntu-latest`) and publishes the image as
+   `ghcr.io/<owner>/<repo>:<tag>` with the built-in `GITHUB_TOKEN`;
 2. renders `install.yaml` with the image pinned to the pushed digest (`...:<tag>@sha256:...`), so the YAML you ship
    cannot drift from the image you pushed;
 3. creates the GitHub release for the tag with generated notes and `install.yaml` attached.
 
 Users then install with `kubectl apply -f https://github.com/<owner>/<repo>/releases/download/<tag>/install.yaml`.
-The release rehearsal in CI builds both platforms, pushes them to an in-graph registry with crane and renders
-the digest-pinned installer on every pull request; the GHCR push itself (`Container.publish` with credentials)
-and step 3 run only on a real tag. To release
-by hand, pass your own credentials: `dagger call kubebuilder release --version=v0.1.0 --password=env://GHCR_TOKEN
---github-token=env://GH_TOKEN`. In a private repository the GHCR package is private too.
+The release rehearsal in CI builds the image, pushes it to an in-graph registry with crane and renders the
+digest-pinned installer on every pull request; the GHCR push itself (`Container.publish` with credentials) and
+step 3 run only on a real tag. In a private repository the GHCR package is private too.
 
-## Kubebuilder workflows
+**Multi-arch.** `--env multiarch` (or `--env amd64` / `--env arm64`, env overlays in [`dagger.toml`](dagger.toml);
+`KUBEBUILDER_PLATFORM` with the mise dev layer) cross-compiles the manager with `dagger.io/go`, with no QEMU or
+buildx, and `images`, `publish`, `release` and `release-rehearsal` build or push those platforms, several as one
+image index. It is opt-in because a Dagger module builds every wired setting whenever it is constructed, whichever
+function is called; wired by default, the two cross builds were added to every e2e and integration run. To release multi-arch by hand:
+`dagger --env multiarch call kubebuilder release --version=v0.1.0 --password=env://GHCR_TOKEN --github-token=env://GH_TOKEN`.
+To make CI release multi-arch, add `--env multiarch` to the release step's `dagger` flags (it costs two
+cross-compiles on that job only), or add an arm64 runner job.
 
-The sections below are kubebuilder's own and use the Makefile, which still works alongside Dagger. Each has a
-Dagger equivalent in the Development table above.
+## Working with a cluster
 
-### Prerequisites (Makefile)
-- go version v1.24.6+
-- docker version 17.03+.
-- kubectl version v1.11.3+.
-- Access to a Kubernetes v1.11.3+ cluster.
-
-### To Deploy on the cluster
-**Build and push your image to the location specified by `IMG`:**
-
-```sh
-make docker-build docker-push IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-**NOTE:** This image ought to be published in the personal registry you specified.
-And it is required to have access to pull the image from the working environment.
-Make sure you have the proper permission to the registry if the above commands don’t work.
-
-**Install the CRDs into the cluster:**
+kubebuilder's own docs deploy with kind and the Makefile. Here a cluster is a Dagger service: k3s, exposed on
+localhost, with the controller built from your working tree already deployed. Your pinned `kubectl` (mise) talks to
+it like any cluster; no kind, docker build or image push is involved.
 
 ```sh
-make install
-```
-
-**Deploy the Manager to the cluster with the image specified by `IMG`:**
-
-```sh
-make deploy IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin
-privileges or be logged in as admin.
-
-**Create instances of your solution**
-You can apply the samples (examples) from the config/sample:
-
-```sh
-kubectl apply -k config/samples/
-```
-
->**NOTE**: Ensure that the samples has default values to test it out.
-
-### To Uninstall
-**Delete the instances (CRs) from the cluster:**
-
-```sh
+mise run cluster:up                        # builds the image, starts k3s in the background, waits for the manager
+export KUBECONFIG=$PWD/.kube/dev.yaml
+kubectl apply -k config/samples/           # create instances of your API
+kubectl get widgets,configmaps
 kubectl delete -k config/samples/
+mise run cluster:down
 ```
 
-**Delete the APIs(CRDs) from the cluster:**
+- **Iterate.** The cluster runs the image built when it started: after a code change, `mise run cluster:down` and
+  `mise run cluster:up` again (a warm engine rebuilds only what changed).
+- **Run the controller on your host instead**, for a debugger or fast restarts: `DEPLOY=false mise run cluster:up`
+  installs only the CRDs, then `mise run run` (with `KUBECONFIG` as above) runs the manager against it.
+- **Another port**: `DEV_CLUSTER_PORT=7443 mise run cluster:up`. The build and service output goes to
+  `.kube/dev-cluster.log`. Under the hood, `cluster:up` runs `dagger call kubebuilder dev-cluster up --ports 6443:6443`
+  in the background and `dagger call kubebuilder dev-kubeconfig` for the kubeconfig.
+
+**Your own cluster** works through your current kube context. The cluster has to be able to pull the image:
 
 ```sh
-make uninstall
+# A local cluster (kind, Docker Desktop, OrbStack): load the image into the host's image store, no registry.
+# `image:load` runs `dagger call kubebuilder image export-image --name $IMG`, then `kind load` if KIND_CLUSTER is set.
+export IMG=example.com/dagger-kubebuilder:dev
+KIND_CLUSTER=kind mise run image:load
+
+# A remote cluster: push to a registry it can pull from instead.
+dagger call kubebuilder publish --address=<registry>/dagger-kubebuilder:tag && export IMG=<registry>/dagger-kubebuilder:tag
+
+mise run install                     # CRDs only
+mise run deploy                      # CRDs, RBAC and the manager, with $IMG
+mise run undeploy && mise run uninstall
 ```
 
-**UnDeploy the controller from the cluster:**
+> **NOTE**: If you encounter RBAC errors, you may need to grant yourself cluster-admin privileges or be logged in
+> as admin.
 
-```sh
-make undeploy
-```
+**kubebuilder's scaffolding commands** run `make generate` by default. Pass `--make=false` and regenerate with
+Dagger instead: `kubebuilder create api --group demo --version v1alpha1 --kind Gadget --make=false && dagger generate -y`.
+`kubebuilder edit`/`alpha generate` re-scaffold a Makefile and Dockerfile; delete them again.
 
-## Project Distribution
+## Project distribution
 
-Following the options to release and provide this solution to the users.
-
-### By providing a bundle with all YAML files
-
-1. Build the installer for the image built and published in the registry:
-
-```sh
-make build-installer IMG=<some-registry>/dagger-kubebuilder:tag
-```
-
-**NOTE:** The makefile target mentioned above generates an 'install.yaml'
-file in the dist directory. This file contains all the resources built
-with Kustomize, which are necessary to install this project without its
-dependencies.
-
-2. Using the installer
-
-Users can just run 'kubectl apply -f <URL for YAML BUNDLE>' to install
-the project, i.e.:
-
-```sh
-kubectl apply -f https://raw.githubusercontent.com/<org>/dagger-kubebuilder/<tag or branch>/dist/install.yaml
-```
-
-### By providing a Helm Chart
-
-1. Build the chart using the optional helm plugin
-
-```sh
-kubebuilder edit --plugins=helm/v2-alpha
-```
-
-2. See that a chart was generated under 'dist/chart', and users
-can obtain this solution from there.
-
-**NOTE:** If you change the project, you need to update the Helm Chart
-using the same command above to sync the latest changes. Furthermore,
-if you create webhooks, you need to use the above command with
-the '--force' flag and manually ensure that any custom configuration
-previously added to 'dist/chart/values.yaml' or 'dist/chart/manager/manager.yaml'
-is manually re-applied afterwards.
+- **A YAML bundle.** `dagger call kubebuilder installer --img=<registry>/dagger-kubebuilder:tag export
+  --path=dist/install.yaml`, or tag a release and let [Releasing](#releasing) attach a digest-pinned `install.yaml`
+  to the GitHub release; users run `kubectl apply -f <URL>`.
+- **A Helm chart.** `kubebuilder edit --plugins=helm/v2-alpha` generates `dist/chart` (alpha; re-run with `--force`
+  after API changes and re-apply any custom values). Not wired into Dagger yet.
 
 ## Contributing
 
-**NOTE:** Run `make help` for more information on all potential `make` targets
+`mise tasks` lists the host-side tasks, `dagger call kubebuilder --help` the Dagger functions, and `dagger check -l` the
+checks.
 
 More information can be found via the [Kubebuilder Documentation](https://book.kubebuilder.io/introduction.html)
 

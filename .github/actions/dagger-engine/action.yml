@@ -1,0 +1,45 @@
+name: Dagger engine with cached state
+description: >-
+  Restore the newest cached Dagger engine state (saved by ci.yml's engine-cache job on main) into a Docker volume and
+  point DAGGER_ENGINE at an engine on that volume, so the Dagger calls after this step start warm. A cache miss starts
+  an empty engine, as without this action.
+inputs:
+  version:
+    description: Dagger engine version, e.g. v1.0.0-beta.30 (the CLI version the job installs)
+    required: true
+outputs:
+  cache-matched-key:
+    description: The cache entry restored, empty on a miss
+    value: ${{ steps.restore.outputs.cache-matched-key }}
+runs:
+  using: composite
+  steps:
+    - id: restore
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/dagger-engine-state.tar.zst
+        # Never an exact hit: every save is keyed by commit, so the newest entry for this engine version is restored.
+        key: dagger-engine-${{ inputs.version }}-${{ github.sha }}
+        restore-keys: dagger-engine-${{ inputs.version }}-
+
+    - name: Load the engine state into a volume
+      shell: bash
+      env:
+        ARCHIVE: ${{ runner.temp }}/dagger-engine-state.tar.zst
+        VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        docker volume create dagger-engine-state >/dev/null
+        if [ -f "$ARCHIVE" ]; then
+          start=$(date +%s)
+          # GNU tar as root with every xattr: the engine's overlayfs layers carry trusted.overlay.* attributes and
+          # whiteout devices, which a plain tar drops, silently corrupting the restored layers.
+          dir=$(docker volume inspect -f '{{ .Mountpoint }}' dagger-engine-state)
+          zstd -dc "$ARCHIVE" | sudo tar --xattrs --xattrs-include='*' --numeric-owner -C "$dir" -xf -
+          rm -f "$ARCHIVE"
+          echo "Restored engine state ($(sudo du -sh "$dir" | cut -f1)) in $(( $(date +%s) - start ))s from ${{ steps.restore.outputs.cache-matched-key }}" | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          echo "No cached engine state: starting cold" | tee -a "$GITHUB_STEP_SUMMARY"
+        fi
+        # The CLI provisions this engine on first use; cleanup=false keeps the container (and volume) for a later save.
+        echo "DAGGER_ENGINE=image://registry.dagger.io/engine:${VERSION}?container=dagger-ci-engine&volume=dagger-engine-state&cleanup=false" >> "$GITHUB_ENV"

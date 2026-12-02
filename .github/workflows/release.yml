@@ -1,7 +1,8 @@
 name: Release
 
 # Push a v<semver> tag (git tag v0.1.0 && git push origin v0.1.0) to release it: the full CI runs first, then
-# `kubebuilder release` publishes the linux/amd64 + linux/arm64 image to GHCR, renders install.yaml pinned to
+# `kubebuilder release` publishes the image for the runner's platform (linux/amd64) to GHCR (add `--env multiarch`
+# to the dagger flags for linux/amd64 + linux/arm64), renders install.yaml pinned to
 # the pushed digest, and creates the GitHub release with install.yaml attached.
 on:
   push:
@@ -29,6 +30,11 @@ jobs:
     steps:
       - name: Clone the code
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Restore the Dagger engine state
+        uses: ./.github/actions/dagger-engine
+        with:
+          version: v1.0.0-beta.30
 
       - name: dagger call kubebuilder release
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1

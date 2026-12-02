@@ -5,7 +5,6 @@
 *.so
 *.dylib
 bin/*
-Dockerfile.cross
 
 # Test binary, built with `go test -c`
 *.test
@@ -31,3 +30,6 @@ go.work
 
 # Local Dagger setting overrides (defaults_from_dotenv); shared versions belong in mise.toml
 .env
+mise.local.toml
+dist/
+.kube/

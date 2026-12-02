@@ -22,7 +22,6 @@ package e2e
 import (
 	"fmt"
 	"os"
-	"os/exec"
 	"testing"
 
 	. "github.com/onsi/ginkgo/v2"
@@ -40,22 +39,19 @@ var (
 	// isCertManagerAlreadyInstalled will be set true when CertManager CRDs be found on the cluster
 	isCertManagerAlreadyInstalled = false
 
-	// projectImage is the name of the image which will be build and loaded
-	// with the code source changes to be tested.
-	projectImage = "example.com/dagger-kubebuilder:v0.0.1"
-
-	// - E2E_IMAGE=<ref>: an image the cluster can already pull. It replaces projectImage and skips the
-	// docker build and the Kind load (`dagger call kubebuilder e2e` serves one from an in-graph registry).
-	prebuiltImage = os.Getenv("E2E_IMAGE")
-	// - E2E_INSTALLER=<path>: a rendered install YAML (`dagger call kubebuilder installer`), applied and deleted
-	// with kubectl instead of make install/deploy and make undeploy/uninstall.
+	// Required: the suite tests a build, it does not make one. `dagger call kubebuilder e2e` sets both against
+	// an ephemeral k3s cluster; to run it against another cluster, push an image the cluster can pull and render
+	// the installer for it (`dagger call kubebuilder installer --img=<ref> export --path=install.yaml`).
+	// - E2E_IMAGE=<ref>: the controller image the installer deploys.
+	projectImage = os.Getenv("E2E_IMAGE")
+	// - E2E_INSTALLER=<path>: the rendered install YAML, applied before the specs and deleted after them.
 	installerPath = os.Getenv("E2E_INSTALLER")
 )
 
 // TestE2E runs the end-to-end (e2e) test suite for the project. These tests execute in an isolated,
 // temporary environment to validate project changes with the purpose of being used in CI jobs.
-// The default setup requires Kind, builds/loads the Manager Docker image locally, and installs
-// CertManager.
+// It runs against the cluster of the current kube context with a prebuilt image and installer (E2E_IMAGE,
+// E2E_INSTALLER), and installs CertManager unless CERT_MANAGER_INSTALL_SKIP=true.
 func TestE2E(t *testing.T) {
 	RegisterFailHandler(Fail)
 	_, _ = fmt.Fprintf(GinkgoWriter, "Starting dagger-kubebuilder integration test suite\n")
@@ -63,21 +59,11 @@ func TestE2E(t *testing.T) {
 }
 
 var _ = BeforeSuite(func() {
-	if prebuiltImage != "" {
-		_, _ = fmt.Fprintf(GinkgoWriter, "Using the prebuilt image %s\n", prebuiltImage)
-		projectImage = prebuiltImage
-	} else {
-		By("building the manager(Operator) image")
-		cmd := exec.Command("make", "docker-build", fmt.Sprintf("IMG=%s", projectImage))
-		_, err := utils.Run(cmd)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to build the manager(Operator) image")
-
-		// TODO(user): If you want to change the e2e test vendor from Kind, ensure the image is
-		// built and available before running the tests. Also, remove the following block.
-		By("loading the manager(Operator) image on Kind")
-		err = utils.LoadImageToKindClusterWithName(projectImage)
-		ExpectWithOffset(1, err).NotTo(HaveOccurred(), "Failed to load the manager(Operator) image into Kind")
-	}
+	ExpectWithOffset(1, projectImage).NotTo(BeEmpty(),
+		"E2E_IMAGE is not set: run the suite with `dagger call kubebuilder e2e`")
+	ExpectWithOffset(1, installerPath).NotTo(BeEmpty(),
+		"E2E_INSTALLER is not set: run the suite with `dagger call kubebuilder e2e`")
+	_, _ = fmt.Fprintf(GinkgoWriter, "Testing image %s with installer %s\n", projectImage, installerPath)
 
 	// The tests-e2e are intended to run on a temporary cluster that is created and destroyed for testing.
 	// To prevent errors when tests run in environments with CertManager already installed,

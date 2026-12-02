@@ -19,7 +19,7 @@ type KubebuilderEnv {
   """The envtest control-plane binaries: `dag://envtest/assets`."""
   envtest: Directory!
 
-  """The Go base for dagger.io/go: cgo off (as the Dockerfile builds), controller-gen on PATH, and the
+  """The Go base for dagger.io/go: cgo off (as kubebuilder's scaffolded Dockerfile built), controller-gen on PATH, and the
   envtest binaries at /usr/local/kubebuilder/bin with KUBEBUILDER_ASSETS set."""
   pub base: Container! {
     golang
