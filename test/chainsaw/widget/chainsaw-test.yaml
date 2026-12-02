@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
 # A Widget's lifecycle, black-box: it owns a ConfigMap mirroring spec.foo, reports Available for the current
-# generation, follows spec changes, repairs a deleted ConfigMap, and its ConfigMap is garbage-collected with it.
+# generation, follows spec changes, repairs an edited or deleted ConfigMap, and its ConfigMap is garbage-collected with it.
 # Chainsaw runs each test in its own ephemeral namespace.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
@@ -68,13 +68,29 @@ spec:
                   - status: "True"
                     observedGeneration: 2
 
+    # The controller owns the ConfigMap (Owns() watch), so edits and deletions behind its back are reverted.
     - name: repair drift
       try:
-        - delete:
-            ref:
+        - patch:
+            resource:
               apiVersion: v1
               kind: ConfigMap
-              name: widget-sample
+              metadata:
+                name: widget-sample
+              data:
+                foo: tampered
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: ConfigMap
+              metadata:
+                name: widget-sample
+              data:
+                foo: baz
+        # Not chainsaw's `delete`: it waits for the object to disappear, and the controller recreates it under the
+        # same name at once, so that wait races the very behaviour under test.
+        - script:
+            content: kubectl delete configmap widget-sample -n $NAMESPACE --wait=false
         - assert:
             resource:
               apiVersion: v1
