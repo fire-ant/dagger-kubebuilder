@@ -228,26 +228,34 @@ just enough behaviour for each layer to exercise; a real controller replaces it 
 
 ## CI
 
-[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs four jobs with the
-[Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check`,
-`dagger call kubebuilder e2e`, `dagger call kubebuilder integration` and `dagger call kubebuilder release-rehearsal`. Its `version` must match the
-`dagger` pin in `mise.toml`. No Go, kind, docker or mise setup steps are needed on the runner: the toolchains
-read `mise.toml` from the checkout.
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs five jobs with the
+[Dagger GitHub Action](https://github.com/dagger/dagger-for-github), pinned by commit: `dagger check`, and
+`dagger call kubebuilder` `test`, `e2e`, `integration` and `release-rehearsal`; on `main` an `engine cache` job
+also refreshes the cached engine state the others start from ([CI speed](#ci-speed)). `DAGGER_VERSION` must match
+the `dagger` pin in `mise.toml`. No Go, kind or mise setup steps are needed on the runner: the toolchains read
+`mise.toml` from the checkout.
 
 ### CI speed
 
-Every GitHub-hosted job starts a new Dagger engine with an empty cache, so each job builds cold: images,
-`dagger.io/go`'s per-package compiles of controller-runtime and its Kubernetes dependencies, and the downloads.
-`dagger.io/go` already caches each package compile and module download as its own step, which pays off on a
-warm engine (your laptop, a reused runner) but not on a fresh one. Two rules keep cold jobs small:
+A GitHub-hosted job starts with an empty Dagger engine, so without help every job builds cold: images,
+`dagger.io/go`'s per-package compiles of controller-runtime and its Kubernetes dependencies, the linters' analysis
+of the same, and the downloads. Three things keep CI warm and small:
 
+- **Cached engine state.** On every push to `main`, the `engine cache (main)` job restores the previous engine
+  state, runs every Dagger call CI runs on one engine, stops it, and saves its volume (GNU tar with xattrs, zstd)
+  to the GitHub Actions cache. Every CI job, pull requests included, first runs
+  [`.github/actions/dagger-engine`](.github/actions/dagger-engine/action.yml): it restores the newest entry for the
+  pinned Dagger version into a Docker volume and points `DAGGER_ENGINE` at an engine on it, so only what a change
+  touches rebuilds. Pull requests only restore. A miss, or a new Dagger version, means building cold. The job
+  summaries report the state's size and the restore time. GitHub keeps 10 GB of cache per repository and evicts
+  entries unused for 7 days.
 - **Wire only what every function needs.** A module constructs, and so builds, all its wired settings for any
-  call. Heavy optional inputs belong in an `--env` overlay (as the multi-arch managers do) or a separate module.
+  call. Heavy optional inputs belong in an `--env` overlay (as the cross-compiled managers do) or a separate module.
 - **Prefer published, checksum-pinned binaries to source builds** for tools (controller-gen, kustomize, gh,
   chainsaw), so a cold job compiles only the project's own code.
 
-Sharing the cache between runs needs a persistent engine: Dagger Cloud (`dagger check --engine=cloud`, Cloud
-Checks) or a self-hosted runner whose engine survives between jobs. See Dagger's
+Dagger's own answer to shared caching is a persistent engine: Dagger Cloud (`dagger check --engine=cloud`, Cloud
+Checks) or a self-hosted runner whose engine survives between jobs. See
 [Share a Go build cache in CI](https://dagger.io/learn/share-go-build-cache-ci/).
 
 ## Releasing
