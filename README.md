@@ -54,7 +54,8 @@ Entering the directory with `MISE_ENV=dev` gives you:
 |---|---|
 | `dagger`, `kubebuilder`, `go`, `controller-gen`, `kustomize`, `gh`, `chainsaw` | the pinned versions on `PATH` |
 | `DAGGER_ENGINE` | this repository's own engine (see [Development](#development)) |
-| `dcheck` | `dagger check`: tests, drift gate, golangci-lint, Staticcheck |
+| `dcheck` | `dagger check`: gofmt, golangci-lint, Staticcheck, drift gate, version coupling |
+| `dtest` | `dagger call kubebuilder test`: unit tests (envtest) |
 | `dgen` | `dagger generate -y`: deepcopy, CRDs, RBAC, webhooks |
 | `de2e` | `dagger call kubebuilder e2e`: the k3s end-to-end test |
 | `dint` | `dagger call kubebuilder integration`: the Chainsaw tests |
@@ -173,9 +174,9 @@ replaces, for readers coming from kubebuilder's docs.
 | Task | Command | Replaces |
 |---|---|---|
 | Regenerate deepcopy, CRDs, RBAC, webhooks and gofmt | `dagger generate -y` | `make generate manifests fmt` |
-| Tests, drift gate, golangci-lint and Staticcheck | `dagger check` | `make test lint` (no drift check) |
+| Static gates: gofmt, golangci-lint, Staticcheck, generated-file drift, version coupling | `dagger check` | `make lint` (no drift check) |
 | List every check | `dagger check -l --all` | |
-| Run only the tests | `dagger check --go --check=test` | |
+| Unit tests (envtest) | `dagger call kubebuilder test` | `make test` |
 | Run only the linters | `dagger check --check=lint` | `make lint` |
 | Apply golangci-lint's fixes | `mise run lint-fix` | `make lint-fix` |
 | Build the manager binary | `dagger call go modules packages binary --go-module=. export --path=bin/` | `make build` |
@@ -213,7 +214,8 @@ After a Dagger bump, remove the previous engine: `docker rm -f dagger-kubebuilde
 
 | Layer | Where | Runs with | Tests |
 |---|---|---|---|
-| Unit (envtest) | `internal/**/*_test.go` | `dagger check` | Reconcile against a real API server, no kubelet: owned objects, status, ownership |
+| Static gates | the whole tree | `dagger check` | Not tests: gofmt, golangci-lint, Staticcheck, generated-file drift and version coupling, which fail fast on the code itself |
+| Unit (envtest) | `internal/**/*_test.go` | `dagger call kubebuilder test` | Reconcile against a real API server, no kubelet: owned objects, status, ownership |
 | Integration (Chainsaw) | [`test/chainsaw/<name>/chainsaw-test.yaml`](test/chainsaw) | `dagger call kubebuilder integration` | Black-box behaviour on a real cluster, declared in YAML: create, update, drift repair, deletion and garbage collection |
 | End-to-end (Go) | [`test/e2e`](test/e2e) | `dagger call kubebuilder e2e` | The deployment as a whole: restricted PSS, metrics endpoint, sample resource |
 

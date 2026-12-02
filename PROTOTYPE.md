@@ -32,7 +32,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 |---|---|---|
 | `generate`, `manifests` | `dagger generate -y` | Byte-identical to make output, verified with an API + RBAC change and with a deleted deepcopy file |
 | (none: "forgot make manifests") | `dagger check` → `go/.../generate/stale` | Fails on drift, verified |
-| `setup-envtest`, `test` | `dagger check` → `go/.../tests/test` | Passes; control plane is a checksum-pinned asset, no runtime download |
+| `setup-envtest`, `test` | `dagger call kubebuilder test` (`go test ./...` in the kubebuilder Go base) | Passes; control plane is a checksum-pinned asset, no runtime download. Not a check: `dagger.io/go`'s test check is skipped (`check.skip` in dagger.toml) so `dagger check` holds only static gates |
 | `lint` (golangci-lint) | `dagger check` → `golangci-lint/projects/lint` | Passes with the scaffold's `.golangci.yml` (the module bundles its own golangci-lint, newer than the Makefile's v2.5.0) |
 | (none) | `dagger check` → `staticcheck/projects/lint` | Passes |
 | `fmt` | `dagger generate -y` → `kubebuilder/fmt`; `dagger check` → `kubebuilder/fmt/stale` | gofmt as a generator: rewrites on generate, fails the check while a file is unformatted (verified both ways) |

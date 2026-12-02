@@ -13,6 +13,10 @@ defaults_from_dotenv = true
 
 [modules.go]
 source = "dagger.io/go"
+# `dagger check` is for fast static gates on the code (format, lint, generated-file drift, version coupling).
+# Tests are calls: `dagger call kubebuilder test` (unit, envtest), `e2e`, `integration`. A skipped check cannot be
+# selected by name, so the unit tests have their own function rather than living here.
+check.skip = ["modules/packages/tests/test"]
 
 # Run every Go container on the kubebuilder base: Go + controller-gen + envtest assets.
 # config/ is mounted so envtest can load the CRDs and controller-gen can write manifests into it.

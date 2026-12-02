@@ -15,8 +15,10 @@ DAGGER_ENGINE = "image://registry.dagger.io/engine:v{{vars.dagger}}?container=da
 # dagger.toml); unset, images and releases are for your engine's own platform. `export` it for a session, or put
 # it in a gitignored mise.local.toml [env] to keep it. Tests and checks are unaffected: they run natively.
 dagger = 'command dagger ${KUBEBUILDER_PLATFORM:+--env=$KUBEBUILDER_PLATFORM}'
-# Tests, the generated-files drift gate, golangci-lint and Staticcheck.
+# The static gates: gofmt, golangci-lint, Staticcheck, the generated-files drift gate, version coupling.
 dcheck = "dagger check"
+# Unit tests (envtest).
+dtest = "dagger call kubebuilder test"
 # Regenerate deepcopy, CRDs, RBAC and webhooks.
 dgen = "dagger generate -y"
 # Deploy the controller to an ephemeral k3s cluster inside the engine.

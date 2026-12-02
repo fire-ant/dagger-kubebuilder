@@ -18,6 +18,7 @@ chainsaw come from their modules, which resolve their own versions.
                         served from an in-graph registry: no kind, no docker, no host kubeconfig;
   - `dev-cluster`       a local k3s with the controller deployed (or only its CRDs), exposed to your host with
                         `up --ports 6443:6443`; `dev-kubeconfig` gives your kubectl access (`mise run cluster:up`);
+  - `test`              unit tests (envtest): `go test ./...`;
   - `integration`       the Chainsaw tests in test/chainsaw against the same kind of cluster, with the
                         installer applied: declarative, black-box tests a project adds as YAML;
   - `release-rehearsal` the release against an in-graph registry: both platforms pushed, the index and each
@@ -170,6 +171,20 @@ type Kubebuilder {
       .withEnvVariable("PUSHED", pushed)
       .withExposedPort(6443)
       .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
+  }
+
+  """Unit tests: `go test ./...` (`make test`) in the kubebuilder Go base, so envtest's control plane is on
+  KUBEBUILDER_ASSETS. Not a check: `dagger check` holds only the fast static gates (format, lint, generated-file
+  drift, version coupling), and tests are calls like `e2e` and `integration`. Returns go test's output; fails if a
+  test does."""
+  pub test(ws: Workspace!): String! {
+    goBase
+      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-test-gomod"))
+      .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-test-gobuild"))
+      .withDirectory("/src", ws.directory(".", include: ["go.mod", "go.sum", "**/*.go", "config/**", "hack/**"], exclude: [".dagger/**"]))
+      .withWorkdir("/src")
+      .withExec(["sh", "-c", "go test ./... -cover 2>&1"])
+      .stdout
   }
 
   """`client` connected to an ephemeral k3s cluster that can pull this build's image: the image is pushed to an
