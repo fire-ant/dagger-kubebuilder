@@ -14,7 +14,7 @@ defaults_from_dotenv = true
 [modules.go]
 source = "dagger.io/go"
 # `dagger check` is for fast static gates on the code (format, lint, generated-file drift, version coupling).
-# Tests are calls: `dagger call kubebuilder test` (unit, envtest), `e2e`, `integration`. A skipped check cannot be
+# Tests are calls: `dagger call test` (unit, envtest), `e2e`, `integration`. A skipped check cannot be
 # selected by name, so the unit tests have their own function rather than living here.
 check.skip = ["modules/packages/tests/test"]
 
@@ -67,16 +67,20 @@ envtest = "dag://envtest/assets"
 
 [modules.kubebuilder]
 source = ".dagger/modules/kubebuilder"
+# The main module: its functions are the workspace's top-level verbs (`dagger call build`, `test`, `deploy`,
+# `release`, ...), so nobody needs to know which module holds them. Its settings are top-level too, which is why
+# they are named `<tool>Binary`/`<tool>Container`: a setting named `chainsaw` would shadow the chainsaw module.
+main = true
 
 # The images, installer, e2e and release consume dagger.io/go's build of the cmd package for the engine's platform:
 # in CI that is the runner's, so CI builds and publishes natively. Cross-compiled managers are in [env.multiarch].
 [modules.kubebuilder.settings]
 manager = "dag://go/modules/packages/binary?go-module=.&go-package=cmd"
 goBase = "dag://kubebuilder-env/base"
-kustomize = "dag://kustomize/binary"
-k3s = "dag://k3s/container"
-gh = "dag://gh/binary"
-chainsaw = "dag://chainsaw/binary"
+kustomizeBinary = "dag://kustomize/binary"
+k3sContainer = "dag://k3s/container"
+ghBinary = "dag://gh/binary"
+chainsawBinary = "dag://chainsaw/binary"
 
 # --- Dang SDK -------------------------------------------------------------------------------------------
 
@@ -135,7 +139,7 @@ name = "mise-pin"
 
 # --- Environments ---------------------------------------------------------------------------------------------
 
-# Target platforms for the controller image: `dagger --env <name> call kubebuilder images|publish|release|
+# Target platforms for the controller image: `dagger --env <name> call builds|publish|release|
 # release-rehearsal`, or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "mise"). Without one, images are
 # for the engine's own platform: amd64 on CI runners and Intel machines, arm64 on Apple silicon. The cross-compiled
 # managers are opt-in because a module builds every wired setting whenever it is constructed, whichever function is

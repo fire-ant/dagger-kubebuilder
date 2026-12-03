@@ -9,10 +9,10 @@
 set -euo pipefail
 
 case "${1:-}" in
-  install) dagger call kubebuilder crds contents | kubectl apply --server-side -f - ;;
-  uninstall) dagger call kubebuilder crds contents | kubectl delete --ignore-not-found -f - ;;
-  deploy) dagger call kubebuilder installer --img="${IMG:-controller:latest}" contents | kubectl apply --server-side -f - ;;
-  undeploy) dagger call kubebuilder installer contents | kubectl delete --ignore-not-found -f - ;;
+  install) dagger call crds contents | kubectl apply --server-side -f - ;;
+  uninstall) dagger call crds contents | kubectl delete --ignore-not-found -f - ;;
+  deploy) dagger call installer --img="${IMG:-controller:latest}" contents | kubectl apply --server-side -f - ;;
+  undeploy) dagger call installer contents | kubectl delete --ignore-not-found -f - ;;
   *)
     echo "usage: $0 install|uninstall|deploy|undeploy" >&2
     exit 2
