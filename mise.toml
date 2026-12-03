@@ -24,8 +24,6 @@ gh = "2.104.0"
 "aqua:kyverno/chainsaw" = "0.2.15"
 # Host-only: the tasks below act on your own kube context. kubectl matches the cluster line k3s and envtest use.
 kubectl = "1.34.13"
-# Host-only, for `mise run lint-fix`; keep in step with the golangci-lint module's version (the `dagger check` lint).
-golangci-lint = "2.15.0"
 
 # The Dagger 1.0 beta CLI (vars.dagger below). dagger.io/go needs at least beta.26.
 [tools."http:dagger"]
@@ -37,82 +35,40 @@ linux-x64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger
 macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_darwin_arm64.tar.gz", checksum = "sha256:5f264e494ed8ce0fde40a5fff656f0d723e0c8d96adfb81b8862b8ce9f5ddee9" }
 macos-x64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_darwin_amd64.tar.gz", checksum = "sha256:c916ebcc3a107ebd6e5f0ab04eba20b53617c0353d90ca7b65c67819c5fda3df" }
 
-# Tasks for the steps that act on your own kube context or source tree, which the Makefile used to run. Everything
-# else is a Dagger command (README "Development"). Each renders with Dagger and applies with the pinned kubectl.
+# Tasks: shortcuts only. The logic is in Dagger functions and in scripts/, which run without mise (with dagger and
+# kubectl on PATH); README "Development" lists the plain commands.
 [tasks.install]
 description = "Install the CRDs into the cluster of your current kube context (make install)"
-run = "mkdir -p dist && dagger call kubebuilder crds export --path=dist/crds.yaml && kubectl apply --server-side -f dist/crds.yaml"
+run = "scripts/kube.sh install"
 
 [tasks.uninstall]
 description = "Remove the CRDs from the cluster of your current kube context (make uninstall)"
-run = "mkdir -p dist && dagger call kubebuilder crds export --path=dist/crds.yaml && kubectl delete --ignore-not-found -f dist/crds.yaml"
-
-[tasks."image:load"]
-description = "Load the controller image into your host's image store as $IMG (and into kind cluster $KIND_CLUSTER, if set)"
-run = '''
-set -eu
-img=${IMG:-example.com/dagger-kubebuilder:dev}
-dagger call kubebuilder image export-image --name "$img"
-echo "loaded $img into the host image store"
-if [ -n "${KIND_CLUSTER:-}" ]; then kind load docker-image "$img" --name "$KIND_CLUSTER"; fi
-'''
+run = "scripts/kube.sh uninstall"
 
 [tasks.deploy]
 description = "Deploy the controller with image $IMG to your current kube context (make deploy IMG=...)"
-run = "mkdir -p dist && dagger call kubebuilder installer --img=\"${IMG:-controller:latest}\" export --path=dist/install.yaml && kubectl apply --server-side -f dist/install.yaml"
+run = "scripts/kube.sh deploy"
 
 [tasks.undeploy]
 description = "Remove the controller from your current kube context (make undeploy)"
-run = "mkdir -p dist && dagger call kubebuilder installer export --path=dist/install.yaml && kubectl delete --ignore-not-found -f dist/install.yaml"
+run = "scripts/kube.sh undeploy"
+
+[tasks."image:load"]
+description = "Load the controller image into your host's image store as $IMG (and into kind cluster $KIND_CLUSTER, if set)"
+run = "scripts/image-load.sh"
 
 [tasks.run]
 description = "Run the controller on your host against your current kube context (make run)"
-run = "dagger generate -y && go run ./cmd/main.go"
+run = ["dagger generate -y", "go run ./cmd/main.go"]
 
 [tasks.lint-fix]
-description = "Apply golangci-lint's fixes to the source tree (make lint-fix); `dagger check` runs the lint itself"
-run = "golangci-lint run --fix"
+description = "Apply golangci-lint's automatic fixes to the source tree (make lint-fix); `dagger check` runs the lint"
+run = "dagger call -y kubebuilder lint-fix"
 
-# A local cluster without kind or docker setup: k3s as a Dagger service, exposed on localhost, with the controller
-# built from your working tree already deployed (DEPLOY=false: CRDs only, for `mise run run`). Use the pinned
-# kubectl against it: `export KUBECONFIG=$PWD/.kube/dev.yaml`. Restart it to pick up code changes.
 [tasks."cluster:up"]
 description = "Start the dev cluster in the background: k3s in Dagger on localhost:6443 (DEV_CLUSTER_PORT), controller deployed (DEPLOY=false: CRDs only); kubeconfig in .kube/dev.yaml"
-run = '''
-set -eu
-port=${DEV_CLUSTER_PORT:-6443}
-mkdir -p .kube
-if [ -f .kube/dev-cluster.pid ] && kill -0 "$(cat .kube/dev-cluster.pid)" 2>/dev/null; then
-  echo "dev cluster already running (pid $(cat .kube/dev-cluster.pid)); mise run cluster:down to stop it"; exit 0
-fi
-nohup dagger call kubebuilder dev-cluster --deploy="${DEPLOY:-true}" up --ports "$port:6443" > .kube/dev-cluster.log 2>&1 &
-echo $! > .kube/dev-cluster.pid
-echo "starting the dev cluster (build log: .kube/dev-cluster.log)"
-for i in $(seq 1 60); do
-  kill -0 "$(cat .kube/dev-cluster.pid)" 2>/dev/null || { echo "dev cluster exited:"; tail -30 .kube/dev-cluster.log; rm -f .kube/dev-cluster.pid; exit 1; }
-  if dagger call kubebuilder dev-kubeconfig --port "$port" export --path .kube/dev.yaml >/dev/null 2>&1 &&
-     kubectl --kubeconfig .kube/dev.yaml get --raw=/readyz >/dev/null 2>&1; then
-    kubectl --kubeconfig .kube/dev.yaml wait --for=condition=Ready node --all --timeout=180s
-    if [ "${DEPLOY:-true}" = true ]; then
-      until kubectl --kubeconfig .kube/dev.yaml get deploy -A -l control-plane=controller-manager -o name 2>/dev/null | grep -q .; do sleep 2; done
-      kubectl --kubeconfig .kube/dev.yaml wait --for=condition=Available deploy -A -l control-plane=controller-manager --timeout=240s
-    fi
-    echo "dev cluster ready: export KUBECONFIG=$PWD/.kube/dev.yaml"
-    exit 0
-  fi
-  sleep 5
-done
-echo "timed out waiting for the dev cluster; see .kube/dev-cluster.log"; exit 1
-'''
+run = "scripts/cluster-up.sh"
 
 [tasks."cluster:down"]
 description = "Stop the dev cluster"
-run = '''
-if [ -f .kube/dev-cluster.pid ]; then
-  kill "$(cat .kube/dev-cluster.pid)" 2>/dev/null || true
-  rm -f .kube/dev-cluster.pid
-  echo "dev cluster stopped"
-else
-  echo "no dev cluster running"
-fi
-'''
+run = "scripts/cluster-down.sh"

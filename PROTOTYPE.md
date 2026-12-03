@@ -37,7 +37,7 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | (none) | `dagger check` → `staticcheck/projects/lint` | Passes |
 | `fmt` | `dagger generate -y` → `kubebuilder/fmt`; `dagger check` → `kubebuilder/fmt/stale` | gofmt as a generator: rewrites on generate, fails the check while a file is unformatted (verified both ways) |
 | `vet` | covered by golangci-lint's `govet` linter | Passes |
-| `lint-fix` | `mise run lint-fix` (host golangci-lint, pinned in mise to the module's version) | |
+| `lint-fix` | `dagger call -y kubebuilder lint-fix` (golangci-lint `--fix` in its pinned image, returned as a changeset the CLI applies) | Verified: a misspelling and a gofmt issue fixed in the working tree; no host golangci-lint |
 | `build` | `dagger call go modules packages binary --go-module=. export --path=bin/` | Works (binary named `cmd` after the package) |
 | `docker-build` | `dagger call kubebuilder image` | Ships the `dagger.io/go` binary on distroless nonroot; `/manager --help` runs, so it is static |
 | `docker-buildx` | `dagger --env multiarch call kubebuilder images` / `publish --address=...` | linux/amd64 + linux/arm64 cross-compiled by `dagger.io/go` (`platforms` collection, one `dag://` link per platform), each on that platform's distroless base; no QEMU or buildx. Opt-in: CI builds and publishes the runner's platform only. Verified by the rehearsal: one index, each platform's image config has its architecture |
@@ -48,11 +48,11 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 | (none) | `dagger call kubebuilder release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry. Local only: CI no longer runs it; the real release runs on a `v*` tag |
 | (none) | `release.yml` → `dagger call kubebuilder release` | Publish to GHCR, installer pinned to the pushed digest, GitHub release with `install.yaml` (via the `gh` toolchain). Version guard verified; not yet run against GitHub (no tag pushed) |
 | (none: version drift) | `dagger check` → `{envtest,k3s,controller-gen}/matches-go-mod` | Fails when a tool's Kubernetes minor differs from go.mod's `k8s.io` modules; verified with 1.33 overrides of all three |
-| `install` / `uninstall` | `mise run install` / `uninstall`: `kubebuilder crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
-| `deploy` / `undeploy` | `IMG=... mise run deploy` / `undeploy`: `kubebuilder installer`, applied with the pinned kubectl | Verified on kind: manager rolled out, sample reconciled |
-| `docker-build` + `kind load` | `IMG=... KIND_CLUSTER=... mise run image:load`: `Container.exportImage` into the host image store, then `kind load` | Verified on kind: loaded, deployed, rolled out; no registry |
-| `run` | `mise run run`: `dagger generate -y`, then `go run ./cmd/main.go` against your kube context | Verified against the dev cluster with `DEPLOY=false` |
-| kind + `docker-build`/`install`/`deploy` for local work | `mise run cluster:up` → `kubebuilder dev-cluster` (k3s service, `up --ports 6443:6443`) + `dev-kubeconfig` | Verified: host kubectl 1.34.13 against k3s 1.34.13, `kubectl apply -k config/samples` reconciled by the deployed controller |
+| `install` / `uninstall` | `scripts/kube.sh install` / `uninstall`: `kubebuilder crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
+| `deploy` / `undeploy` | `IMG=... scripts/kube.sh deploy` / `undeploy`: `kubebuilder installer`, applied with the pinned kubectl | Verified on kind: manager rolled out, sample reconciled |
+| `docker-build` + `kind load` | `IMG=... KIND_CLUSTER=... scripts/image-load.sh`: `Container.exportImage` into the host image store, then `kind load` | Verified on kind: loaded, deployed, rolled out; no registry |
+| `run` | `dagger generate -y && go run ./cmd/main.go` against your kube context | Verified against the dev cluster with `DEPLOY=false` |
+| kind + `docker-build`/`install`/`deploy` for local work | `scripts/cluster-up.sh` → `kubebuilder dev-cluster` (k3s service, `up --ports 6443:6443`; publishes its kubeconfig once node and manager are ready) + `dev-kubeconfig` | Verified: host kubectl 1.34.13 against k3s 1.34.13, `kubectl apply -k config/samples` reconciled by the deployed controller |
 
 ## Known gaps
 
@@ -60,8 +60,8 @@ Closed in this round: multi-arch publish (`docker-buildx`), a release, the kind-
 and the Kubernetes version coupling between go.mod, envtest, k3s and controller-gen.
 
 Added since: Chainsaw integration tests (`kubebuilder integration`), sharing the e2e's cluster setup; the Makefile,
-Dockerfile and devcontainer removed, with a Dagger dev cluster (`mise run cluster:up`) and mise tasks for the
-host-side targets.
+Dockerfile and devcontainer removed, with a Dagger dev cluster and short scripts in `scripts/` for the host-side
+targets (no logic in mise tasks, which only point at the scripts; readiness waits and lint-fix live in Dagger).
 
 Remaining, by design or by a Dagger limitation:
 
@@ -82,8 +82,8 @@ Remaining, by design or by a Dagger limitation:
   `withRegistryAuth` + `publish` path itself is exercised only by a real release.
 - **kubebuilder re-scaffolds what was removed.** `kubebuilder create api` runs `make generate` unless given
   `--make=false`; `kubebuilder edit` / `alpha generate` write a Makefile and Dockerfile again.
-- **The dev cluster restarts to pick up changes.** `cluster:up` deploys the image built at start; there is no
-  watch-and-redeploy loop. `DEPLOY=false` + `mise run run` is the fast inner loop.
+- **The dev cluster restarts to pick up changes.** `cluster-up.sh` deploys the image built at start; there is no
+  watch-and-redeploy loop. `DEPLOY=false` + `go run ./cmd/main.go` is the fast inner loop.
 - **The e2e suite still installs nothing from cert-manager.** `CERT_MANAGER_INSTALL_SKIP=true` is set because
   `config/default` has no webhooks or certificates. Scaffold a webhook and the e2e needs cert-manager in k3s.
 - **`dagger.io/go` cannot hand over several platforms through one link.** `platforms/binary` with two `go-platform`

@@ -1,7 +1,8 @@
 """
 kubebuilder: the controller's artifacts, tests, dev cluster and release. It replaces kubebuilder's scaffolded
 Makefile and Dockerfile (both removed): docker-build, docker-buildx, docker-push, build-installer, install, deploy,
-fmt and test-e2e; the host-side steps (install, deploy, run, lint-fix) are mise tasks built on these functions.
+fmt, lint-fix and test-e2e. The steps that act on your host (backgrounding the dev cluster, applying to your kube
+context, kind load) are small scripts in scripts/ built on these functions; mise tasks only point at them.
 
 Its inputs are wired settings: the manager binaries are dagger.io/go's builds of the `cmd` package (one link for
 the engine's platform, one per release platform), so there is one build path; the Go base, kustomize, k3s, gh and
@@ -11,13 +12,13 @@ chainsaw come from their modules, which resolve their own versions.
   - `images`            what `publish` pushes: `image` by default, or with `--env multiarch` one image per
                         platform, cross-compiled: no QEMU, no buildx;
   - `installer`         `make build-installer`: kustomize's config/default with the image set, as one YAML;
-  - `crds`              the CRDs alone (`make install` applies them; `mise run install`);
+  - `crds`              the CRDs alone (`make install` applies them; `scripts/kube.sh install`);
   - `fmt`               `make fmt` as a generator: `dagger generate -y` formats, `dagger check` gates;
   - `publish`           push `images` as one multi-platform image; returns the pushed reference with its digest;
   - `e2e`               the scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster, with the image
                         served from an in-graph registry: no kind, no docker, no host kubeconfig;
   - `dev-cluster`       a local k3s with the controller deployed (or only its CRDs), exposed to your host with
-                        `up --ports 6443:6443`; `dev-kubeconfig` gives your kubectl access (`mise run cluster:up`);
+                        `up --ports 6443:6443`; `dev-kubeconfig` gives your kubectl access (`scripts/cluster-up.sh`);
   - `test`              unit tests (envtest): `go test ./...`;
   - `integration`       the Chainsaw tests in test/chainsaw against the same kind of cluster, with the
                         installer applied: declarative, black-box tests a project adds as YAML;
@@ -60,6 +61,9 @@ type Kubebuilder {
   let alpineImage: String! = "alpine:3.22@sha256:49340b346798875b5592e5d420241f2f9cfba5f47e62ebb1446a1b34734e898f"
 
   let registryImage: String! = "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+  """golangci-lint for `lint-fix`. Keep the tag in step with the golangci-lint module's version (the `dagger check`
+  lint)."""
+  let golangciLintImage: String! = "golangci/golangci-lint:v2.15.0@sha256:fbfcfd12a6f8d7f1b97b3362ca80fc2a244d46863148c73cb88e7793af96c481"
   let craneImage: String! = "gcr.io/go-containerregistry/crane:debug@sha256:e78770b31258a3846f878036d9c1f63fbe4c871f9f56990bf77fd95c013e3c1b"
 
   """The platforms `images`, `publish` and `release` build for: the engine's own, or with the `multiarch` env,
@@ -113,7 +117,7 @@ type Kubebuilder {
   }
 
   """The CRDs alone, as one YAML (`kustomize build config/crd`): what `make install` applied. Apply it with
-  `mise run install`."""
+  `scripts/kube.sh install`."""
   pub crds(ws: Workspace!): File! {
     container
       .from(alpineImage)
@@ -132,6 +136,22 @@ type Kubebuilder {
       .withDirectory("/src", before)
       .withWorkdir("/src")
       .withExec(["sh", "-c", "find . -name '*.go' -print0 | xargs -0 -r gofmt -w"])
+      .directory("/src")
+      .changes(before)
+  }
+
+  """`make lint-fix`: golangci-lint's automatic fixes, as a changeset. Not a generator, so `dagger generate` stays
+  fast; `dagger call -y kubebuilder lint-fix` applies it to your tree. `dagger check` runs the lint itself."""
+  pub lintFix(ws: Workspace!): Changeset! {
+    let before = ws.directory(".", exclude: ["bin/**", "dist/**", ".kube/**", ".dagger/**", ".git/**"])
+    container
+      .from(golangciLintImage)
+      .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-lint-gomod"))
+      .withMountedCache("/root/.cache", cacheVolume("kubebuilder-lint-cache"))
+      .withDirectory("/src", before)
+      .withWorkdir("/src")
+      # Exit status 1 means issues were left that have no automatic fix; the changeset still carries the fixes.
+      .withExec(["golangci-lint", "run", "--fix"], expect: ReturnType.ANY)
       .directory("/src")
       .changes(before)
   }
@@ -157,9 +177,11 @@ type Kubebuilder {
       .trimSpace
   }
 
-  """A k3s server that pulls from `registry` through a plain-HTTP mirror, writes its admin kubeconfig to `kube`, and
-  applies every YAML in `manifests` at start (k3s's auto-deploy directory)."""
-  let k3sServer(registry: Service!, pushed: String!, kube: CacheVolume!, manifests: Directory!): Service! {
+  """A k3s server that pulls from `registry` through a plain-HTTP mirror and applies every YAML in `manifests` at start
+  (k3s's auto-deploy directory). It writes its admin kubeconfig to `kube` (as `config`) only once the cluster is
+  ready: its node is Ready and, when `ready` is a label selector, the Deployments it matches are Available. So
+  whoever reads the kubeconfig needs no readiness logic of its own."""
+  let k3sServer(registry: Service!, pushed: String!, kube: CacheVolume!, manifests: Directory!, ready: String! = ""): Service! {
     k3s
       .withServiceBinding("registry", registry)
       .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
@@ -169,6 +191,7 @@ type Kubebuilder {
       .withMountedTemp("/var/lib/kubelet")
       .withMountedTemp("/var/log")
       .withEnvVariable("PUSHED", pushed)
+      .withEnvVariable("READY_SELECTOR", ready)
       .withExposedPort(6443)
       .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
   }
@@ -212,9 +235,10 @@ type Kubebuilder {
 
   """A local development cluster: k3s with an in-graph registry holding the controller image built from the
   workspace, and with `deploy` (the default) the controller deployed from the installer; `deploy: false` installs
-  only the CRDs, for running the controller on your host (`mise run run`). Expose it with
-  `dagger call kubebuilder dev-cluster up --ports 6443:6443` (`mise run cluster:up` does that in the background)
-  and fetch a kubeconfig for localhost:6443 with `dev-kubeconfig`. A restart rebuilds from the current workspace."""
+  only the CRDs, for running the controller on your host (`go run ./cmd/main.go`). Expose it with
+  `dagger call kubebuilder dev-cluster up --ports 6443:6443` (scripts/cluster-up.sh does that in the background)
+  and fetch a kubeconfig for localhost:6443 with `dev-kubeconfig`, which exists only once the cluster is ready (the
+  node, and with `deploy` the controller). A restart rebuilds from the current workspace."""
   pub devCluster(ws: Workspace!, deploy: Boolean! = true): Service! @cache(policy: FunctionCachePolicy.NEVER) {
     let ref = "registry:5000/dagger-kubebuilder:dev"
     let registry = container.from(registryImage).withExposedPort(5000).asService
@@ -222,11 +246,16 @@ type Kubebuilder {
       "dagger-kubebuilder.yaml",
       if (deploy) { installer(ws, img: ref) } else { crds(ws) },
     )
-    k3sServer(registry, pushTo(registry, ref, UUID.v4), cacheVolume("kubebuilder-dev-kube"), manifests)
+    k3sServer(
+      registry, pushTo(registry, ref, UUID.v4), cacheVolume("kubebuilder-dev-kube"), manifests,
+      ready: if (deploy) { "control-plane=controller-manager" } else { "" },
+    )
   }
 
   """The running dev cluster's admin kubeconfig, pointed at https://127.0.0.1:`port` (the host side of
-  `dev-cluster up --ports <port>:6443`). Waits up to two minutes for the cluster to write it."""
+  `dev-cluster up --ports <port>:6443`). Waits up to two minutes for the cluster to be ready and write it. A
+  kubeconfig left by a cluster that was killed is not removed until the next one starts, so check it reaches the
+  server (scripts/cluster-up.sh does)."""
   pub devKubeconfig(port: Int! = 6443): File! @cache(policy: FunctionCachePolicy.NEVER) {
     container
       .from(alpineImage)
@@ -235,7 +264,7 @@ type Kubebuilder {
       .withEnvVariable("RUN", UUID.v4)
       .withExec(["sh", "-c",
         "for i in $(seq 1 120); do [ -s /kube/config ] && break; sleep 1; done; " +
-        "[ -s /kube/config ] || { echo 'no dev cluster kubeconfig: start one with mise run cluster:up' >&2; exit 1; }; " +
+        "[ -s /kube/config ] || { echo 'no ready dev cluster: start one with scripts/cluster-up.sh' >&2; exit 1; }; " +
         "sed -E \"s#https://[^:/]+:6443#https://127.0.0.1:$PORT#\" /kube/config > /kubeconfig.yaml"])
       .file("/kubeconfig.yaml")
   }
@@ -383,10 +412,21 @@ type Kubebuilder {
     "  sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control\n" +
     "fi\n" +
     "# A kubeconfig left by an earlier run of a persistent volume (the dev cluster) is stale: remove it first.\n" +
-    "rm -f /kube/config\n" +
+    "rm -f /kube/config /kube/k3s.yaml\n" +
+    # Publish the kubeconfig as /kube/config only when the cluster is ready, from a background waiter (it outlives
+    # the exec below as k3s's child): the node is Ready, then any Deployments matching READY_SELECTOR are Available.
+    "(\n" +
+    "  k() { kubectl --kubeconfig /kube/k3s.yaml \"$@\"; }\n" +
+    "  until [ -s /kube/k3s.yaml ] && k wait --for=condition=Ready node --all --timeout=10s >/dev/null 2>&1; do sleep 2; done\n" +
+    "  if [ -n \"$READY_SELECTOR\" ]; then\n" +
+    "    until k get deploy -A -l \"$READY_SELECTOR\" -o name 2>/dev/null | grep -q .; do sleep 2; done\n" +
+    "    until k wait --for=condition=Available deploy -A -l \"$READY_SELECTOR\" --timeout=10s >/dev/null 2>&1; do sleep 2; done\n" +
+    "  fi\n" +
+    "  cp /kube/k3s.yaml /kube/config.tmp && mv /kube/config.tmp /kube/config\n" +
+    ") &\n" +
     "exec k3s server --bind-address \"$(ip route | grep src | awk '{print $NF}')\" --snapshotter=native " +
     "--node-name=k3s --disable=traefik,metrics-server,local-storage --egress-selector-mode=disabled " +
-    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/config --write-kubeconfig-mode=644 " +
+    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/k3s.yaml --write-kubeconfig-mode=644 " +
     # A throwaway cluster on the engine's disk: the kubelet's default eviction thresholds (10-15% free) read the
     # host's disk, and a CI runner with a warm engine cache falls under them, tainting the node with disk-pressure
     # so nothing schedules. Evict only when the disk is truly full, and never garbage-collect images.
