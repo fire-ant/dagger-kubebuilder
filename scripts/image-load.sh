@@ -4,7 +4,7 @@
 set -euo pipefail
 
 img=${IMG:-example.com/dagger-kubebuilder:dev}
-dagger call kubebuilder image export-image --name "$img"
+dagger call build export-image --name "$img"
 echo "loaded $img into the host image store"
 if [ -n "${KIND_CLUSTER:-}" ]; then
   kind load docker-image "$img" --name "$KIND_CLUSTER"

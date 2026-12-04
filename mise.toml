@@ -63,10 +63,10 @@ run = ["dagger generate -y", "go run ./cmd/main.go"]
 
 [tasks.lint-fix]
 description = "Apply golangci-lint's automatic fixes to the source tree (make lint-fix); `dagger check` runs the lint"
-run = "dagger call -y kubebuilder lint-fix"
+run = "dagger call -y lint-fix"
 
 [tasks."cluster:up"]
-description = "Start the dev cluster in the background: k3s in Dagger on localhost:6443 (DEV_CLUSTER_PORT), controller deployed (DEPLOY=false: CRDs only); kubeconfig in .kube/dev.yaml"
+description = "Start the dev cluster in the background: k3s in Dagger on localhost:6443 (DEV_CLUSTER_PORT), controller deployed (CRDS_ONLY=true: CRDs only); kubeconfig in .kube/dev.yaml"
 run = "scripts/cluster-up.sh"
 
 [tasks."cluster:down"]

@@ -18,7 +18,7 @@ release the Makefile never had. It uses the upstream `dagger.io/go` modules wher
 | `generate.go` | `make generate` and `make manifests` as root `//go:generate controller-gen ... paths=./...` directives |
 | `staticcheck.conf` | Roots the Staticcheck project; default checks with the Ginkgo/Gomega dot imports whitelisted |
 | `.github/workflows/ci.yml` | `dagger check` and `dagger call kubebuilder` `test`, `e2e`, `integration` through `dagger/dagger-for-github`, each on the cached engine state; on main, `engine cache` refreshes that state |
-| `.github/workflows/release.yml` | On a `v*` tag: all of ci.yml, then `dagger call kubebuilder release` (GHCR + GitHub release) |
+| `.github/workflows/release.yml` | On a `v*` tag: all of ci.yml, then `dagger call release` (GHCR + GitHub release) |
 | `test/chainsaw` | Chainsaw integration tests: the manager is available; a Widget's create, update, drift repair and deletion |
 | `internal/controller` | A deliberately minimal reconciler (owned ConfigMap mirroring `spec.foo`, `Available` condition) so every test layer has behaviour to check; not a goal in itself |
 | `test/e2e` | kubebuilder's scaffolded Go e2e suite, made to test a prebuilt image and installer (`E2E_IMAGE`, `E2E_INSTALLER`, both required; the kind/make path is removed) |
@@ -32,34 +32,34 @@ consume the go module's build: Dagger rejects that wiring as a recursive call.
 |---|---|---|
 | `generate`, `manifests` | `dagger generate -y` | Byte-identical to make output, verified with an API + RBAC change and with a deleted deepcopy file |
 | (none: "forgot make manifests") | `dagger check` → `go/.../generate/stale` | Fails on drift, verified |
-| `setup-envtest`, `test` | `dagger call kubebuilder test` (`go test ./...` in the kubebuilder Go base) | Passes; control plane is a checksum-pinned asset, no runtime download. Not a check: `dagger.io/go`'s test check is skipped (`check.skip` in dagger.toml) so `dagger check` holds only static gates |
+| `setup-envtest`, `test` | `dagger call test` (`go test ./...` in the kubebuilder Go base) | Passes; control plane is a checksum-pinned asset, no runtime download. Not a check: `dagger.io/go`'s test check is skipped (`check.skip` in dagger.toml) so `dagger check` holds only static gates |
 | `lint` (golangci-lint) | `dagger check` → `golangci-lint/projects/lint` | Passes with the scaffold's `.golangci.yml` (the module bundles its own golangci-lint, newer than the Makefile's v2.5.0) |
 | (none) | `dagger check` → `staticcheck/projects/lint` | Passes |
-| `fmt` | `dagger generate -y` → `kubebuilder/fmt`; `dagger check` → `kubebuilder/fmt/stale` | gofmt as a generator: rewrites on generate, fails the check while a file is unformatted (verified both ways) |
+| `fmt` | `dagger generate -y` → `fmt`; `dagger check` → `fmt/stale` | gofmt as a generator: rewrites on generate, fails the check while a file is unformatted (verified both ways) |
 | `vet` | covered by golangci-lint's `govet` linter | Passes |
-| `lint-fix` | `dagger call -y kubebuilder lint-fix` (golangci-lint `--fix` in its pinned image, returned as a changeset the CLI applies) | Verified: a misspelling and a gofmt issue fixed in the working tree; no host golangci-lint |
+| `lint-fix` | `dagger call -y lint-fix` (golangci-lint `--fix` in its pinned image, returned as a changeset the CLI applies) | Verified: a misspelling and a gofmt issue fixed in the working tree; no host golangci-lint |
 | `build` | `dagger call go modules packages binary --go-module=. export --path=bin/` | Works (binary named `cmd` after the package) |
-| `docker-build` | `dagger call kubebuilder image` | Ships the `dagger.io/go` binary on distroless nonroot; `/manager --help` runs, so it is static |
-| `docker-buildx` | `dagger --env multiarch call kubebuilder images` / `publish --address=...` | linux/amd64 + linux/arm64 cross-compiled by `dagger.io/go` (`platforms` collection, one `dag://` link per platform), each on that platform's distroless base; no QEMU or buildx. Opt-in: CI builds and publishes the runner's platform only. Verified by the rehearsal: one index, each platform's image config has its architecture |
-| `docker-push` | `dagger call kubebuilder publish --address=...` | `Container.publish` with the platform variants; returns `ref@digest`. Exercised against GHCR only by a real release |
-| `build-installer` | `dagger call kubebuilder installer --img=...` | Byte-identical to `make build-installer IMG=...`; accepts `repo:tag@sha256:...`; does not edit `config/manager/kustomization.yaml` |
-| `test-e2e` | `dagger call kubebuilder e2e` | Runs the scaffolded Go suite on k3s 1.34: 3/3 specs (manager running under restricted PSS, metrics endpoint serving to an authorised client, sample `Widget` round-trip) |
-| (none) | `dagger call kubebuilder integration` | Passes: 2 Chainsaw tests on k3s (manager available; Widget create, update, drift repair, delete + GC). Verified to fail on a wrong assertion |
-| (none) | `dagger call kubebuilder release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry. Local only: CI no longer runs it; the real release runs on a `v*` tag |
-| (none) | `release.yml` → `dagger call kubebuilder release` | Publish to GHCR, installer pinned to the pushed digest, GitHub release with `install.yaml` (via the `gh` toolchain). Version guard verified; not yet run against GitHub (no tag pushed) |
+| `docker-build` | `dagger call build` | Ships the `dagger.io/go` binary on distroless nonroot; `/manager --help` runs, so it is static |
+| `docker-buildx` | `dagger --env multiarch call builds` / `publish --address=...` | linux/amd64 + linux/arm64 cross-compiled by `dagger.io/go` (`platforms` collection, one `dag://` link per platform), each on that platform's distroless base; no QEMU or buildx. Opt-in: CI builds and publishes the runner's platform only. Verified by the rehearsal: one index, each platform's image config has its architecture |
+| `docker-push` | `dagger call publish --address=...` | `Container.publish` with the platform variants; returns `ref@digest`. Exercised against GHCR only by a real release |
+| `build-installer` | `dagger call installer --img=...` | Byte-identical to `make build-installer IMG=...`; accepts `repo:tag@sha256:...`; does not edit `config/manager/kustomization.yaml` |
+| `test-e2e` | `dagger call e2e` | Runs the scaffolded Go suite on k3s 1.34: 3/3 specs (manager running under restricted PSS, metrics endpoint serving to an authorised client, sample `Widget` round-trip) |
+| (none) | `dagger call integration` | Passes: 2 Chainsaw tests on k3s (manager available; Widget create, update, drift repair, delete + GC). Verified to fail on a wrong assertion |
+| (none) | `dagger call release-rehearsal` | Passes: the release's publish and installer steps against an in-graph registry. Local only: CI no longer runs it; the real release runs on a `v*` tag |
+| (none) | `release.yml` → `dagger call release` | Publish to GHCR, installer pinned to the pushed digest, GitHub release with `install.yaml` (via the `gh` toolchain). Version guard verified; not yet run against GitHub (no tag pushed) |
 | (none: version drift) | `dagger check` → `{envtest,k3s,controller-gen}/matches-go-mod` | Fails when a tool's Kubernetes minor differs from go.mod's `k8s.io` modules; verified with 1.33 overrides of all three |
-| `install` / `uninstall` | `scripts/kube.sh install` / `uninstall`: `kubebuilder crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
-| `deploy` / `undeploy` | `IMG=... scripts/kube.sh deploy` / `undeploy`: `kubebuilder installer`, applied with the pinned kubectl | Verified on kind: manager rolled out, sample reconciled |
+| `install` / `uninstall` | `scripts/kube.sh install` / `uninstall`: `dagger call crds`, applied with the pinned kubectl | Verified on a throwaway kind cluster |
+| `deploy` / `undeploy` | `IMG=... scripts/kube.sh deploy` / `undeploy`: `dagger call installer`, applied with the pinned kubectl | Verified on kind: manager rolled out, sample reconciled |
 | `docker-build` + `kind load` | `IMG=... KIND_CLUSTER=... scripts/image-load.sh`: `Container.exportImage` into the host image store, then `kind load` | Verified on kind: loaded, deployed, rolled out; no registry |
-| `run` | `dagger generate -y && go run ./cmd/main.go` against your kube context | Verified against the dev cluster with `DEPLOY=false` |
-| kind + `docker-build`/`install`/`deploy` for local work | `scripts/cluster-up.sh` → `kubebuilder dev-cluster` (k3s service, `up --ports 6443:6443`; publishes its kubeconfig once node and manager are ready) + `dev-kubeconfig` | Verified: host kubectl 1.34.13 against k3s 1.34.13, `kubectl apply -k config/samples` reconciled by the deployed controller |
+| `run` | `dagger generate -y && go run ./cmd/main.go` against your kube context | Verified against the dev cluster with `CRDS_ONLY=true` |
+| kind + `docker-build`/`install`/`deploy` for local work | `scripts/cluster-up.sh` → `dagger call deploy` (k3s service, `up --ports 6443:6443`; publishes its kubeconfig once node and manager are ready) + `dev-kubeconfig` | Verified: host kubectl 1.34.13 against k3s 1.34.13, `kubectl apply -k config/samples` reconciled by the deployed controller |
 
 ## Known gaps
 
 Closed in this round: multi-arch publish (`docker-buildx`), a release, the kind-based Go suite (now run on k3s),
 and the Kubernetes version coupling between go.mod, envtest, k3s and controller-gen.
 
-Added since: Chainsaw integration tests (`kubebuilder integration`), sharing the e2e's cluster setup; the Makefile,
+Added since: Chainsaw integration tests (`dagger call integration`), sharing the e2e's cluster setup; the Makefile,
 Dockerfile and devcontainer removed, with a Dagger dev cluster and short scripts in `scripts/` for the host-side
 targets (no logic in mise tasks, which only point at the scripts; readiness waits and lint-fix live in Dagger).
 
@@ -83,7 +83,7 @@ Remaining, by design or by a Dagger limitation:
 - **kubebuilder re-scaffolds what was removed.** `kubebuilder create api` runs `make generate` unless given
   `--make=false`; `kubebuilder edit` / `alpha generate` write a Makefile and Dockerfile again.
 - **The dev cluster restarts to pick up changes.** `cluster-up.sh` deploys the image built at start; there is no
-  watch-and-redeploy loop. `DEPLOY=false` + `go run ./cmd/main.go` is the fast inner loop.
+  watch-and-redeploy loop. `CRDS_ONLY=true` + `go run ./cmd/main.go` is the fast inner loop.
 - **The e2e suite still installs nothing from cert-manager.** `CERT_MANAGER_INSTALL_SKIP=true` is set because
   `config/default` has no webhooks or certificates. Scaffold a webhook and the e2e needs cert-manager in k3s.
 - **`dagger.io/go` cannot hand over several platforms through one link.** `platforms/binary` with two `go-platform`

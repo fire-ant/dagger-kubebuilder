@@ -18,11 +18,11 @@ dagger = 'command dagger ${KUBEBUILDER_PLATFORM:+--env=$KUBEBUILDER_PLATFORM}'
 # The static gates: gofmt, golangci-lint, Staticcheck, the generated-files drift gate, version coupling.
 dcheck = "dagger check"
 # Unit tests (envtest).
-dtest = "dagger call kubebuilder test"
+dtest = "dagger call test"
 # Regenerate deepcopy, CRDs, RBAC and webhooks.
 dgen = "dagger generate -y"
 # Deploy the controller to an ephemeral k3s cluster inside the engine.
-de2e = "dagger call kubebuilder e2e"
-dint = "dagger call kubebuilder integration"
+de2e = "dagger call e2e"
+dint = "dagger call integration"
 # Each toolchain's resolved version and where it came from (setting, mise.toml or default).
 dversions = "scripts/versions.sh"
