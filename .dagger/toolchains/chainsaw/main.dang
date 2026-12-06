@@ -1,6 +1,6 @@
 """
 chainsaw: Kyverno's declarative Kubernetes test runner (apply, assert, error steps in YAML), used by
-`dagger call integration` to run test/chainsaw against the ephemeral cluster.
+`dagger check dag+check://integration/run` to run test/chainsaw against the ephemeral cluster.
 
 `version` overrides it (`.env`: CHAINSAW_VERSION); otherwise mise.toml's `aqua:kyverno/chainsaw` pin applies, then
 the default below. The default tarballs are sha256-pinned. Any other version is checked against the release's
