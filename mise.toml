@@ -4,7 +4,7 @@
 dagger = "1.0.0-beta.30"
 
 # Shared, CI-neutral pins. Local shell conveniences (this repository's own Dagger engine, aliases) live in
-# mise.dev.toml, loaded with `export MISE_ENV=dev`; see README "mise".
+# mise.dev.toml, loaded with `export MISE_ENV=dev`; see README "Quickstart".
 #
 # Tool pins. mise installs these on the host, and the Dagger toolchain modules read the same pins from this file
 # in-graph (no mise binary needed, so CI resolves the same versions). A Dagger setting or .env overrides them;
@@ -36,7 +36,7 @@ macos-arm64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagg
 macos-x64 = { url = "https://dl.dagger.io/dagger/releases/{{vars.dagger}}/dagger_v{{vars.dagger}}_darwin_amd64.tar.gz", checksum = "sha256:c916ebcc3a107ebd6e5f0ab04eba20b53617c0353d90ca7b65c67819c5fda3df" }
 
 # Tasks: shortcuts only. The logic is in Dagger functions and in scripts/, which run without mise (with dagger and
-# kubectl on PATH); README "Development" lists the plain commands.
+# kubectl on PATH); README "Commands" lists the plain commands.
 [tasks.install]
 description = "Install the CRDs into the cluster of your current kube context (make install)"
 run = "scripts/kube.sh install"

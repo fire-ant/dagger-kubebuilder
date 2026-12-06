@@ -139,8 +139,8 @@ name = "mise-pin"
 
 # --- Environments ---------------------------------------------------------------------------------------------
 
-# Target platforms for the controller image: `dagger --env <name> call builds|publish|release|
-# release-rehearsal`, or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "mise"). Without one, images are
+# Target platforms for the controller image: `dagger --env <name> call images|publish|release|
+# release-rehearsal`, or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "Commands"). Without one, images are
 # for the engine's own platform: amd64 on CI runners and Intel machines, arm64 on Apple silicon. The cross-compiled
 # managers are opt-in because a module builds every wired setting whenever it is constructed, whichever function is
 # called, so wiring them by default added two full Go builds to every kubebuilder call, e2e included. Tests run

@@ -1,4 +1,4 @@
-# Local developer conveniences, loaded on top of mise.toml when MISE_ENV=dev (README "mise").
+# Local developer conveniences, loaded on top of mise.toml when MISE_ENV=dev (README "Quickstart").
 # mise applies them on `cd` in an activated shell and removes them when you leave the directory.
 # Keep [tools] pins in mise.toml: the Dagger toolchains read only that file.
 
