@@ -48,11 +48,11 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call kubebuilder test
+      - name: dagger call test
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder test
+          call: test
 
   # The scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster inside the engine.
   e2e:
@@ -65,11 +65,11 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call kubebuilder e2e
+      - name: dagger call e2e
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder e2e
+          call: e2e
 
   # The Chainsaw tests in test/chainsaw (declarative apply/assert/error YAML) against an ephemeral k3s cluster
   # with the installer applied.
@@ -83,11 +83,11 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call kubebuilder integration
+      - name: dagger call integration
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: kubebuilder integration
+          call: integration
 
   # On main only: warm one engine with everything the jobs above run, then save its state as the cache they
   # restore. It starts from the previous state, so each save adds only what changed. Pull requests never save,
@@ -111,12 +111,12 @@ jobs:
           verb: check
       # dagger-for-github is used once: a second use in the same job runs `dagger --silent version` to detect the
       # installed CLI, which v1.0 rejects. The step above installed the CLI on PATH; call it directly.
-      - name: dagger call kubebuilder test
-        run: dagger call kubebuilder test
-      - name: dagger call kubebuilder e2e
-        run: dagger call kubebuilder e2e
-      - name: dagger call kubebuilder integration
-        run: dagger call kubebuilder integration
+      - name: dagger call test
+        run: dagger call test
+      - name: dagger call e2e
+        run: dagger call e2e
+      - name: dagger call integration
+        run: dagger call integration
       - name: Pack the engine state
         env:
           ARCHIVE: ${{ runner.temp }}/dagger-engine-state.tar.zst

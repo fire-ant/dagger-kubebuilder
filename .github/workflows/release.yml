@@ -1,7 +1,7 @@
 name: Release
 
 # Push a v<semver> tag (git tag v0.1.0 && git push origin v0.1.0) to release it: the full CI runs first, then
-# `kubebuilder release` publishes the image for the runner's platform (linux/amd64) to GHCR (add `--env multiarch`
+# `dagger call release` publishes the image for the runner's platform (linux/amd64) to GHCR (add `--env multiarch`
 # to the dagger flags for linux/amd64 + linux/arm64), renders install.yaml pinned to
 # the pushed digest, and creates the GitHub release with install.yaml attached.
 on:
@@ -36,14 +36,14 @@ jobs:
         with:
           version: v1.0.0-beta.30
 
-      - name: dagger call kubebuilder release
+      - name: dagger call release
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           version: v1.0.0-beta.30
           call: >-
-            kubebuilder release
+            release
             --version=${{ github.ref_name }}
             --repository=ghcr.io/${{ github.repository }}
             --username=${{ github.actor }}
