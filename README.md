@@ -19,8 +19,7 @@ eval "$(mise activate zsh)"
 export MISE_ENV=dev            # this repo's own Dagger engine and shell aliases (mise.dev.toml)
 
 cd dagger-kubebuilder && mise trust && mise install
-dagger check                   # format, lint, generated-file drift, version coupling
-dagger call test               # unit tests (envtest)
+dagger check                   # lint, format, generated-file drift, and every test
 scripts/cluster-up.sh          # a local k3s with the controller deployed
 export KUBECONFIG=$PWD/.kube/dev.yaml
 kubectl apply -k config/samples/
@@ -39,11 +38,9 @@ your machine are short scripts in [`scripts/`](scripts), which need only `dagger
 | Task | Command | Replaces |
 |---|---|---|
 | Regenerate deepcopy, CRDs, RBAC, gofmt | `dagger generate -y` | `make generate manifests fmt` |
-| Static gates | `dagger check` (list: `dagger check -l`) | `make lint vet` |
+| Every check: static gates and tests | `dagger check` (list: `dagger check -l --all`) | `make lint vet test test-e2e` |
 | Apply golangci-lint's fixes | `dagger call -y lint-fix` | `make lint-fix` |
-| Unit tests (envtest) | `dagger call test` | `make test` |
-| Integration tests (Chainsaw on k3s) | `dagger call integration` | |
-| End-to-end tests (Go suite on k3s) | `dagger call e2e` | `make test-e2e` |
+| One test layer, or one test | see [Tests](#tests) | `make test` / `make test-e2e` |
 | Build the controller image | `dagger call build` | `make docker-build` |
 | Load it into your Docker / kind | `IMG=<name> [KIND_CLUSTER=<name>] scripts/image-load.sh` | `make docker-build` + `kind load` |
 | Push it | `dagger call publish --address=<registry>/<repo>:<tag>` | `make docker-push` |
@@ -56,7 +53,8 @@ your machine are short scripts in [`scripts/`](scripts), which need only `dagger
 | Release | push a `v<semver>` tag | |
 
 `dagger call --help` lists every function, `mise tasks` the same scripts as mise tasks. With `MISE_ENV=dev` you
-also get shorthands (`dcheck`, `dtest`, `dgen`, `de2e`, `dint`) and `dversions`, which prints each tool's version.
+also get shorthands (`dcheck`, `dlint`, `dtest`, `de2e`, `dint`, `dgen`) and `dversions`, which prints each tool's
+version.
 
 **Image platform.** Images are built for your engine's platform (arm64 on Apple silicon, amd64 on Intel and CI).
 `--env amd64`, `--env arm64` or `--env multiarch` cross-compiles instead (Go cross-compilation, no QEMU); with the
@@ -92,26 +90,43 @@ scripts/kube.sh undeploy
 
 ## Tests
 
-| Layer | Where | Command | Covers |
-|---|---|---|---|
-| Static gates | the whole tree | `dagger check` | gofmt, golangci-lint, Staticcheck, stale generated files, tool versions vs go.mod |
-| Unit | `internal/**/*_test.go` | `dagger call test` | Reconcile against a real API server (envtest): owned objects, status |
-| Integration | [`test/chainsaw`](test/chainsaw) | `dagger call integration` | Behaviour on a real cluster, in YAML: create, update, drift repair, deletion |
-| End-to-end | [`test/e2e`](test/e2e) | `dagger call e2e` | The deployment as a whole: restricted PSS, metrics endpoint, sample resource |
+Tests are checks, so `dagger check` runs them with the static gates. Each test layer is a check you can select:
 
-`dagger check` holds only fast static gates, so it fails quickly; tests are calls. Integration and e2e each start
-a throwaway k3s inside Dagger, push the image to an in-graph registry and apply the rendered installer; nothing
-touches your kube context. A new Chainsaw test is a new directory of YAML under `test/chainsaw`.
+| Layer | Where | Run just this | Covers |
+|---|---|---|---|
+| Static gates | the whole tree | `dagger check --skip dag+check://go/modules/packages/tests/test --skip dag+check://e2e --skip dag+check://integration/run` | gofmt, golangci-lint, Staticcheck, stale generated files, tool versions vs go.mod |
+| Unit | `internal/**/*_test.go` | `dagger check dag+check://go/modules/packages/tests/test` | Reconcile against a real API server (envtest): owned objects, status |
+| Integration | [`test/chainsaw`](test/chainsaw) | `dagger check dag+check://integration/run` | Behaviour on a real cluster, in YAML: create, update, drift repair, deletion |
+| End-to-end | [`test/e2e`](test/e2e) | `dagger check dag+check://e2e` | The deployment as a whole: restricted PSS, metrics endpoint, sample resource |
+
+The `MISE_ENV=dev` shorthands for these are `dlint`, `dtest`, `dint` and `de2e`. To pick a single test:
+`dagger check --go-package internal/controller` (unit tests are one check per Go package) or
+`dagger check --kubebuilder-chainsaw-test widget` (one check per directory under `test/chainsaw`).
+`dagger call test` still runs every unit test in one `go test ./...`.
+
+**Only what changed re-runs.** Each test check takes only the files it uses: the unit tests their package and its imports, e2e the
+image, `config/`, the suite and `go.mod`, a Chainsaw test the image, `config/` and `test/chainsaw`. Dagger caches a
+passed check until those change, so on a warm engine a docs-only edit finishes the whole test lane in seconds, and
+an edit to a Chainsaw test re-runs the Chainsaw tests only. (All of `test/chainsaw` is one input, so editing one
+Chainsaw test re-runs both.)
+
+Integration and e2e each start a throwaway k3s inside Dagger, push the image to an in-graph registry and apply the
+rendered installer; nothing touches your kube context. A new Chainsaw test is a new directory of YAML.
 
 ## CI and releases
 
-[`ci.yml`](.github/workflows/ci.yml) runs `dagger check`, `test`, `e2e` and `integration` as four jobs on
-`ubuntu-latest`, with no Go, kind or mise setup: the Dagger toolchains read `mise.toml` from the checkout.
+[`ci.yml`](.github/workflows/ci.yml) runs four jobs on `ubuntu-latest`: the static gates (the fast lane above),
+and the unit, e2e and Chainsaw tests, each selected by its check link. No Go, kind or mise setup is needed: the
+Dagger toolchains read `mise.toml` from the checkout.
 
 Each job starts from a cached Dagger engine state ([`.github/actions/dagger-engine`](.github/actions/dagger-engine/action.yml)),
 which an `engine cache` job refreshes on every push to `main`. Warm jobs take about 4 minutes, most of it restoring
 the cache. The action also sets the engine's disk policy, because the default one deletes the engine's work after
 every call on a runner's small disk.
+
+Next: Dagger is adding `dagger check --since=main` ([dagger/dagger#15325](https://github.com/dagger/dagger/pull/15325),
+not released yet), which runs only the checks a change can affect. Because the tests are checks with narrow inputs,
+the CI jobs can switch to it once it ships.
 
 **Releasing:**
 
@@ -125,7 +140,8 @@ git tag v0.1.0 && git push origin v0.1.0
 2. renders `install.yaml` with the image pinned to its digest;
 3. creates the GitHub release with `install.yaml` attached, so users install with `kubectl apply -f <release URL>`.
 
-`dagger call release-rehearsal` tries steps 1 and 2 locally against a throwaway registry, without credentials.
+To check a release before tagging, `dagger --env multiarch call images` builds what it would publish and
+`dagger call installer --img=<ref>` renders the YAML.
 
 ## Tool versions
 
@@ -156,7 +172,9 @@ v5.7.1 (mise.toml)
 | `.dagger/modules/kubebuilder-env` | The Go base: Go, controller-gen and the envtest binaries in one image |
 | `.dagger/modules/kubebuilder` | The main module: the verbs above |
 
-The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` links. Generation comes from the
+The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` links. Shell that runs inside
+containers (the k3s entrypoint, the cluster waits) is plain `.sh` files in
+[`.dagger/modules/kubebuilder/scripts`](.dagger/modules/kubebuilder/scripts). Generation comes from the
 `//go:generate controller-gen ...` lines in [`generate.go`](generate.go). Three things in that wiring are not obvious:
 
 - **Dagger builds every wired input whenever a module is used**, whichever function you call. Expensive optional
@@ -169,7 +187,7 @@ The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` lin
 ## Known gaps
 
 - **The release has not run against GitHub yet.** The GHCR push and `gh release create` run for the first time
-  on the first `v*` tag; `release-rehearsal` covers the rest locally.
+  on the first `v*` tag.
 - **No SBOM, provenance or signing.** cosign and syft would fit as two more toolchains plus a step in `release`.
 - **The Helm chart is not wired in.** kubebuilder's helm plugin is alpha.
 - **The dev cluster doesn't hot-reload.** Restart it after a change, or run the controller on your host.

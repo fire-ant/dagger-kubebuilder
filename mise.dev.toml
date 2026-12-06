@@ -15,14 +15,18 @@ DAGGER_ENGINE = "image://registry.dagger.io/engine:v{{vars.dagger}}?container=da
 # dagger.toml); unset, images and releases are for your engine's own platform. `export` it for a session, or put
 # it in a gitignored mise.local.toml [env] to keep it. Tests and checks are unaffected: they run natively.
 dagger = 'command dagger ${KUBEBUILDER_PLATFORM:+--env=$KUBEBUILDER_PLATFORM}'
-# The static gates: gofmt, golangci-lint, Staticcheck, the generated-files drift gate, version coupling.
+# Every check: the static gates (gofmt, golangci-lint, Staticcheck, generated-file drift, version coupling) and
+# the tests (unit, e2e, Chainsaw). Results whose inputs are unchanged come from the cache.
 dcheck = "dagger check"
-# Unit tests (envtest).
-dtest = "dagger call test"
+# The fast lane: every check except the tests.
+dlint = "dagger check --skip dag+check://go/modules/packages/tests/test --skip dag+check://e2e --skip dag+check://integration/run"
+# Unit tests (envtest), one check per package.
+dtest = "dagger check dag+check://go/modules/packages/tests/test"
 # Regenerate deepcopy, CRDs, RBAC and webhooks.
 dgen = "dagger generate -y"
-# Deploy the controller to an ephemeral k3s cluster inside the engine.
-de2e = "dagger call e2e"
-dint = "dagger call integration"
+# The Go e2e suite on an ephemeral k3s cluster inside the engine.
+de2e = "dagger check dag+check://e2e"
+# The Chainsaw tests, one check per test directory (one test: dagger check --kubebuilder-chainsaw-test <name>).
+dint = "dagger check dag+check://integration/run"
 # Each toolchain's resolved version and where it came from (setting, mise.toml or default).
 dversions = "scripts/versions.sh"

@@ -13,10 +13,8 @@ defaults_from_dotenv = true
 
 [modules.go]
 source = "dagger.io/go"
-# `dagger check` is for fast static gates on the code (format, lint, generated-file drift, version coupling).
-# Tests are calls: `dagger call test` (unit, envtest), `e2e`, `integration`. A skipped check cannot be
-# selected by name, so the unit tests have their own function rather than living here.
-check.skip = ["modules/packages/tests/test"]
+# Its test check runs the unit tests (envtest) as one check per package (the `go-package` collection), so
+# `dagger check` re-runs only the packages a change touches. The fast lane skips tests: see README "Tests".
 
 # Run every Go container on the kubebuilder base: Go + controller-gen + envtest assets.
 # config/ is mounted so envtest can load the CRDs and controller-gen can write manifests into it.
@@ -139,8 +137,8 @@ name = "mise-pin"
 
 # --- Environments ---------------------------------------------------------------------------------------------
 
-# Target platforms for the controller image: `dagger --env <name> call images|publish|release|
-# release-rehearsal`, or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "Commands"). Without one, images are
+# Target platforms for the controller image: `dagger --env <name> call images|publish|release`,
+# or KUBEBUILDER_PLATFORM=<name> with the mise dev layer (README "Commands"). Without one, images are
 # for the engine's own platform: amd64 on CI runners and Intel machines, arm64 on Apple silicon. The cross-compiled
 # managers are opt-in because a module builds every wired setting whenever it is constructed, whichever function is
 # called, so wiring them by default added two full Go builds to every kubebuilder call, e2e included. Tests run

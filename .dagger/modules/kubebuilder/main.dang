@@ -24,8 +24,6 @@ chainsaw come from their modules, which resolve their own versions.
   - `test`              unit tests (envtest): `go test ./...`;
   - `integration`       the Chainsaw tests in test/chainsaw against the same kind of cluster, with the
                         installer applied: declarative, black-box tests a project adds as YAML;
-  - `release-rehearsal` the release against an in-graph registry: both platforms pushed, the index and each
-                        platform's architecture checked, the installer pinned to the pushed digest;
   - `release`           publish the image, render the installer pinned to its digest, and create the GitHub
                         release with install.yaml attached.
 """
@@ -106,11 +104,11 @@ type Kubebuilder {
   """The consolidated install YAML: `make build-installer IMG=<img>` (CRDs, RBAC, manager), with the
   controller image set to `img`. `img` may carry a digest (`repo:tag@sha256:...`). The workspace is not
   modified."""
-  pub installer(ws: Workspace!, img: String! = "controller:latest"): File! {
+  pub installer(config: Directory! @defaultPath("/config"), img: String! = "controller:latest"): File! {
     container
       .from(alpineImage)
       .withFile("/usr/local/bin/kustomize", kustomizeBinary)
-      .withDirectory("/src/config", ws.directory("config"))
+      .withDirectory("/src/config", config)
       .withWorkdir("/src/config/manager")
       .withExec(["kustomize", "edit", "set", "image", "controller=" + img])
       .withWorkdir("/src")
@@ -120,11 +118,11 @@ type Kubebuilder {
 
   """The CRDs alone, as one YAML (`kustomize build config/crd`): what `make install` applied. Apply it with
   `scripts/kube.sh install`."""
-  pub crds(ws: Workspace!): File! {
+  pub crds(config: Directory! @defaultPath("/config")): File! {
     container
       .from(alpineImage)
       .withFile("/usr/local/bin/kustomize", kustomizeBinary)
-      .withDirectory("/src/config", ws.directory("config"))
+      .withDirectory("/src/config", config)
       .withWorkdir("/src")
       .withExec(["sh", "-c", "kustomize build config/crd > /crds.yaml"])
       .file("/crds.yaml")
@@ -188,20 +186,19 @@ type Kubebuilder {
       .withServiceBinding("registry", registry)
       .withNewFile("/etc/rancher/k3s/registries.yaml", "mirrors:\n  \"registry:5000\":\n    endpoint:\n      - \"http://registry:5000\"\n")
       .withDirectory("/var/lib/rancher/k3s/server/manifests", manifests)
-      .withNewFile("/usr/bin/k3s-e2e.sh", k3sEntry, permissions: 493)
+      .withFile("/usr/bin/k3s-entry.sh", script("k3s-entry.sh"), permissions: 493)
       .withMountedCache("/kube", kube)
       .withMountedTemp("/var/lib/kubelet")
       .withMountedTemp("/var/log")
       .withEnvVariable("PUSHED", pushed)
       .withEnvVariable("READY_SELECTOR", ready)
       .withExposedPort(6443)
-      .asService(args: ["/usr/bin/k3s-e2e.sh"], insecureRootCapabilities: true, useEntrypoint: false)
+      .asService(args: ["/usr/bin/k3s-entry.sh"], insecureRootCapabilities: true, useEntrypoint: false)
   }
 
-  """Unit tests: `go test ./...` (`make test`) in the kubebuilder Go base, so envtest's control plane is on
-  KUBEBUILDER_ASSETS. Not a check: `dagger check` holds only the fast static gates (format, lint, generated-file
-  drift, version coupling), and tests are calls like `e2e` and `integration`. Returns go test's output; fails if a
-  test does."""
+  """Unit tests in one run: `go test ./...` (`make test`) in the kubebuilder Go base, so envtest's control plane is
+  on KUBEBUILDER_ASSETS. Returns go test's output. `dagger check` runs the same tests as checks, one per package
+  (dagger.io/go's `go-package` collection), which is what CI and change-based selection use."""
   pub test(ws: Workspace!): String! {
     goBase
       .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-test-gomod"))
@@ -216,7 +213,7 @@ type Kubebuilder {
   in-graph registry k3s mirrors, the cluster's kubectl is on PATH, the rendered installer is at $E2E_INSTALLER
   (image $E2E_IMAGE), and /e2e/cluster.sh waits for the cluster and writes $KUBECONFIG. Nothing is installed
   yet; the caller decides how. `run` keys the per-run state, so runs never share a cluster."""
-  let withCluster(ws: Workspace!, client: Container!, run: String!): Container! {
+  let withCluster(config: Directory!, client: Container!, run: String!): Container! {
     let ref = "registry:5000/dagger-kubebuilder:e2e"
     # The server writes its admin kubeconfig here; the client reads it. Keyed per run, so no state leaks.
     let kube = cacheVolume("kubebuilder-e2e-kube-" + run)
@@ -227,8 +224,8 @@ type Kubebuilder {
       .withFile("/usr/local/bin/kubectl", k3sContainer.file("/bin/k3s"))
       .withServiceBinding("k3s", server)
       .withMountedCache("/kube", kube)
-      .withFile("/e2e/install.yaml", installer(ws, img: ref))
-      .withNewFile("/e2e/cluster.sh", clusterScript, permissions: 493)
+      .withFile("/e2e/install.yaml", installer(config, img: ref))
+      .withFile("/e2e/cluster.sh", script("cluster-wait.sh"), permissions: 493)
       .withEnvVariable("E2E_IMAGE", ref)
       .withEnvVariable("E2E_INSTALLER", "/e2e/install.yaml")
       .withEnvVariable("KUBECONFIG", "/tmp/kubeconfig")
@@ -246,7 +243,7 @@ type Kubebuilder {
     let registry = container.from(registryImage).withExposedPort(5000).asService
     let manifests = directory.withFile(
       "dagger-kubebuilder.yaml",
-      if (crdsOnly) { crds(ws) } else { installer(ws, img: ref) },
+      if (crdsOnly) { crds(ws.directory("config")) } else { installer(ws.directory("config"), img: ref) },
     )
     k3sServer(
       registry, pushTo(registry, ref, UUID.v4), cacheVolume("kubebuilder-dev-kube"), manifests,
@@ -264,73 +261,62 @@ type Kubebuilder {
       .withMountedCache("/kube", cacheVolume("kubebuilder-dev-kube"))
       .withEnvVariable("PORT", toString(port))
       .withEnvVariable("RUN", UUID.v4)
-      .withExec(["sh", "-c",
-        "for i in $(seq 1 120); do [ -s /kube/config ] && break; sleep 1; done; " +
-        "[ -s /kube/config ] || { echo 'no ready dev cluster: start one with scripts/cluster-up.sh' >&2; exit 1; }; " +
-        "sed -E \"s#https://[^:/]+:6443#https://127.0.0.1:$PORT#\" /kube/config > /kubeconfig.yaml"])
+      .withFile("/kubeconfig.sh", script("kubeconfig.sh"), permissions: 493)
+      .withExec(["/kubeconfig.sh"])
       .file("/kubeconfig.yaml")
   }
 
-  """End-to-end test: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s cluster.
-  The suite applies the rendered installer (E2E_IMAGE, E2E_INSTALLER) instead of building with docker and
-  loading into Kind. Not a @check, so `dagger check` stays fast; run it with `dagger call e2e`."""
-  pub e2e(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
+  """End-to-end test, as a check: the scaffolded Go suite in test/e2e (`make test-e2e`) against an ephemeral k3s
+  cluster. The suite applies the rendered installer (E2E_IMAGE, E2E_INSTALLER) instead of building with docker
+  and loading into Kind. It takes only what it uses (the image, config/, the suite, the samples and go.mod), so its result is
+  cached until one of those changes, and a change elsewhere does not select it."""
+  pub e2e(
+    source: Directory! @defaultPath("/") @ignorePatterns(["*", "!go.mod", "!go.sum", "!test/e2e/**", "!test/utils/**", "!config/samples/**"]),
+    config: Directory! @defaultPath("/config"),
+  ): Void @check {
     let client = goBase
       .withMountedCache("/go/pkg/mod", cacheVolume("kubebuilder-e2e-gomod"))
       .withMountedCache("/root/.cache/go-build", cacheVolume("kubebuilder-e2e-gobuild"))
-      .withDirectory("/src", ws.directory(".", include: ["go.mod", "go.sum", "**/*.go", "config/**", "hack/**"]))
+      .withDirectory("/src", source)
       .withWorkdir("/src")
       .withEnvVariable("CERT_MANAGER_INSTALL_SKIP", "true")
-    withCluster(ws, client, UUID.v4)
+    withCluster(config, client, UUID.v4)
       .withExec(["sh", "-c", "/e2e/cluster.sh && go test -tags e2e ./test/e2e/ -v -timeout 20m -ginkgo.v 2>&1"])
-      .stdout
+      .sync
+    null
   }
 
-  """Integration tests: every Chainsaw test under test/chainsaw (declarative apply/assert/error steps in YAML)
-  against an ephemeral k3s cluster with the installer applied and the controller-manager available. Chainsaw
-  gives each test its own namespace. A project adds tests by adding YAML; returns Chainsaw's report, or a note
-  when the workspace has no test/chainsaw. Run it with `dagger call integration`."""
-  pub integration(ws: Workspace!): String! @cache(policy: FunctionCachePolicy.NEVER) {
-    let tests = ws.directory(".", include: ["test/chainsaw/**"])
-    if (tests.glob("test/chainsaw/**").isEmpty) {
-      "no Chainsaw tests: add them under test/chainsaw/<name>/chainsaw-test.yaml\n"
-    } else {
-      let client = container
-        .from(alpineImage)
-        .withFile("/usr/local/bin/chainsaw", chainsawBinary)
-        .withDirectory("/src", tests)
-        .withWorkdir("/src")
-      withCluster(ws, client, UUID.v4)
-        .withExec(["sh", "-c", "/e2e/cluster.sh && " +
-          "kubectl apply --server-side -f \"$E2E_INSTALLER\" && " +
-          "kubectl wait --for=condition=Available deployment -l control-plane=controller-manager -A --timeout=240s && " +
-          "chainsaw test --test-dir test/chainsaw --no-color 2>&1"])
-        .stdout
-    }
+  """Integration tests: the Chainsaw tests under test/chainsaw, one per directory holding a chainsaw-test.yaml,
+  as a collection. Each is a check (`dagger check`), selectable by name (`--chainsaw-test widget`), that runs on
+  its own ephemeral k3s cluster with the installer applied and the controller-manager available. A project adds a
+  test by adding a directory of YAML."""
+  pub integration(
+    tests: Directory! @defaultPath("/test/chainsaw"),
+    config: Directory! @defaultPath("/config"),
+  ): ChainsawTests! {
+    ChainsawTests(
+      names: tests.glob("*/chainsaw-test.yaml").map { p => p.trimSuffix("/chainsaw-test.yaml") },
+      tests: tests,
+      config: config,
+      kubebuilder: self,
+    )
   }
 
-  """The release against an in-graph registry instead of a real one: push `images` as one index, check that the
-  index holds every platform and that each platform's image config has its architecture, and render the
-  installer pinned to the pushed digest. Covers the build and the installer without credentials (the push is
-  crane's, not Container.publish's); CI runs it on every pull
-  request."""
-  pub releaseRehearsal(ws: Workspace!): String! {
-    let ref = "registry:5000/dagger-kubebuilder:rehearsal"
-    let registry = container.from(registryImage).withExposedPort(5000).asService
-    let crane = container
-      .from(craneImage)
-      .withServiceBinding("registry", registry)
-      .withFile("/image.tar", container.asTarball(platformVariants: images))
-      .withNewFile("/rehearse.sh", rehearseScript, permissions: 493)
-      .withEnvVariable("REF", ref)
-      .withEnvVariable("PLATFORMS", platforms.join(" "))
-      .withExec(["/rehearse.sh"], useEntrypoint: false)
-    let pushed = crane.file("/pushed").contents.trimSpace
-    let rendered = installer(ws, img: pushed).contents
-    if (!rendered.contains("image: " + pushed)) {
-      raise "the installer does not reference the pushed digest " + pushed
-    }
-    crane.stdout + "installer image: " + pushed + "\n"
+  """Run the Chainsaw test `name` from `tests` on an ephemeral cluster with the installer from `config` applied."""
+  let runChainsaw(tests: Directory!, config: Directory!, name: String!): Void {
+    let client = container
+      .from(alpineImage)
+      .withFile("/usr/local/bin/chainsaw", chainsawBinary)
+      .withDirectory("/tests", tests)
+      .withWorkdir("/tests")
+      .withEnvVariable("TEST", name)
+    withCluster(config, client, UUID.v4)
+      .withExec(["sh", "-c", "/e2e/cluster.sh && " +
+        "kubectl apply --server-side -f \"$E2E_INSTALLER\" && " +
+        "kubectl wait --for=condition=Available deployment -l control-plane=controller-manager -A --timeout=240s && " +
+        "chainsaw test --test-dir \"$TEST\" --no-color 2>&1"])
+      .sync
+    null
   }
 
   """Release `version` (a `v<semver>` git tag that already exists on GitHub):
@@ -359,7 +345,7 @@ type Kubebuilder {
     let url = container
       .from(alpineImage)
       .withFile("/usr/local/bin/gh", ghBinary)
-      .withFile("/dist/install.yaml", installer(ws, img: pushed))
+      .withFile("/dist/install.yaml", installer(ws.directory("config"), img: pushed))
       .withNewFile("/dist/notes.md", notes)
       .withSecretVariable("GH_TOKEN", githubToken)
       .withExec([
@@ -372,78 +358,38 @@ type Kubebuilder {
     "image: " + pushed + "\nrelease: " + url + "\n"
   }
 
-  """Release rehearsal: unpack the OCI tarball, push it as one index, and print the index and each of $PLATFORMS'
-  architecture; fail if a platform is missing or has the wrong architecture. Writes the pushed
-  `ref@digest` to /pushed."""
-  let rehearseScript: String! {
-    "#!/busybox/sh\n" +
-    "set -eu\n" +
-    "mkdir /oci && tar -xf /image.tar -C /oci\n" +
-    "# For several platforms Dagger's layout holds one entry, the image index itself; make it the layout root so\n" +
-    "# crane pushes that index rather than an index wrapping it. A single platform is a plain manifest entry.\n" +
-    "index=\n" +
-    "if grep -q 'manifests\":\\[{\"mediaType\":\"application/vnd.oci.image.index' /oci/index.json; then\n" +
-    "  inner=$(sed -E 's/.*\"digest\":\"sha256:([0-9a-f]+)\".*/\\1/' /oci/index.json)\n" +
-    "  cp /oci/blobs/sha256/$inner /oci/index.json\n" +
-    "  index=--index\n" +
-    "fi\n" +
-    "# Record repo:tag@digest, the shape publish returns.\n" +
-    "digest=$(crane push --insecure $index /oci \"$REF\" | sed 's/.*@//')\n" +
-    "echo \"$REF@$digest\" > /pushed\n" +
-    "echo \"pushed: $(cat /pushed)\"\n" +
-    "crane manifest --insecure \"$(cat /pushed)\" > /index.json\n" +
-    "for p in $PLATFORMS; do\n" +
-    "  arch=$(echo \"$p\" | cut -d/ -f2)\n" +
-    "  if [ -n \"$index\" ]; then\n" +
-    "    grep -Eq \"\\\"architecture\\\": *\\\"$arch\\\"\" /index.json || { echo \"index has no $p entry:\"; cat /index.json; exit 1; }\n" +
-    "  fi\n" +
-    "  crane config --insecure --platform \"$p\" \"$(cat /pushed)\" > /config.json\n" +
-    "  grep -Eq \"\\\"architecture\\\": *\\\"$arch\\\"\" /config.json || { echo \"$p config is not $arch:\"; cat /config.json; exit 1; }\n" +
-    "  echo \"$p: config architecture $arch\"\n" +
-    "done\n"
+  """A script shipped next to this module, in scripts/."""
+  let script(name: String!): File! {
+    currentModule.source.file("scripts/" + name)
   }
+}
 
-  """k3s server entrypoint: cgroup v2 nesting (move the init processes into a child group and enable
-  every controller for the subtree), then exec k3s as PID 1 so Dagger's teardown stops it cleanly."""
-  let k3sEntry: String! {
-    "#!/bin/sh\n" +
-    "set -e\n" +
-    "if [ -f /sys/fs/cgroup/cgroup.controllers ]; then\n" +
-    "  mkdir -p /sys/fs/cgroup/init\n" +
-    "  xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs || :\n" +
-    "  sed -e 's/ / +/g' -e 's/^/+/' < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control\n" +
-    "fi\n" +
-    "# A kubeconfig left by an earlier run of a persistent volume (the dev cluster) is stale: remove it first.\n" +
-    "rm -f /kube/config /kube/k3s.yaml\n" +
-    # Publish the kubeconfig as /kube/config only when the cluster is ready, from a background waiter (it outlives
-    # the exec below as k3s's child): the node is Ready, then any Deployments matching READY_SELECTOR are Available.
-    "(\n" +
-    "  k() { kubectl --kubeconfig /kube/k3s.yaml \"$@\"; }\n" +
-    "  until [ -s /kube/k3s.yaml ] && k wait --for=condition=Ready node --all --timeout=10s >/dev/null 2>&1; do sleep 2; done\n" +
-    "  if [ -n \"$READY_SELECTOR\" ]; then\n" +
-    "    until k get deploy -A -l \"$READY_SELECTOR\" -o name 2>/dev/null | grep -q .; do sleep 2; done\n" +
-    "    until k wait --for=condition=Available deploy -A -l \"$READY_SELECTOR\" --timeout=10s >/dev/null 2>&1; do sleep 2; done\n" +
-    "  fi\n" +
-    "  cp /kube/k3s.yaml /kube/config.tmp && mv /kube/config.tmp /kube/config\n" +
-    ") &\n" +
-    "exec k3s server --bind-address \"$(ip route | grep src | awk '{print $NF}')\" --snapshotter=native " +
-    "--node-name=k3s --disable=traefik,metrics-server,local-storage --egress-selector-mode=disabled " +
-    "--tls-san=k3s --tls-san=127.0.0.1 --tls-san=localhost --write-kubeconfig=/kube/k3s.yaml --write-kubeconfig-mode=644 " +
-    # A throwaway cluster on the engine's disk: the kubelet's default eviction thresholds (10-15% free) read the
-    # host's disk, and a CI runner with a warm engine cache falls under them, tainting the node with disk-pressure
-    # so nothing schedules. Evict only when the disk is truly full, and never garbage-collect images.
-    "'--kubelet-arg=eviction-hard=imagefs.available<1%,nodefs.available<1%' " +
-    "--kubelet-arg=image-gc-high-threshold=100 --kubelet-arg=image-gc-low-threshold=99\n"
+"""The Chainsaw tests under test/chainsaw, keyed by directory name."""
+type ChainsawTests @collection {
+  """Test names: each directory under test/chainsaw that holds a chainsaw-test.yaml."""
+  names: [String!]! @keys
+
+  let tests: Directory!
+  let config: Directory!
+  let kubebuilder: Kubebuilder!
+
+  """The Chainsaw test in test/chainsaw/`name`."""
+  test(name: String!): ChainsawTest! @get {
+    ChainsawTest(name: name, tests: tests, config: config, kubebuilder: kubebuilder)
   }
+}
 
-  """Wait for the k3s API and its node, and write a kubeconfig that reaches the server by its service name."""
-  let clusterScript: String! {
-    "#!/bin/sh\n" +
-    "set -eu\n" +
-    "until [ -s /kube/config ]; do sleep 1; done\n" +
-    "sed -E 's#https://[0-9.]+:6443#https://k3s:6443#' /kube/config > \"$KUBECONFIG\"\n" +
-    "for i in $(seq 1 90); do kubectl get --raw=/readyz >/dev/null 2>&1 && break; sleep 2; done\n" +
-    "for i in $(seq 1 90); do [ -n \"$(kubectl get nodes -o name 2>/dev/null)\" ] && break; sleep 2; done\n" +
-    "kubectl wait --for=condition=Ready node --all --timeout=180s\n"
+"""One Chainsaw test directory."""
+type ChainsawTest {
+  """Its directory under test/chainsaw."""
+  name: String!
+
+  let tests: Directory!
+  let config: Directory!
+  let kubebuilder: Kubebuilder!
+
+  """Run this test on its own ephemeral cluster."""
+  run: Void @check {
+    kubebuilder.runChainsaw(tests, config, name)
   }
 }

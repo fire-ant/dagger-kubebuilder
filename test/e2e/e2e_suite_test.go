@@ -39,7 +39,7 @@ var (
 	// isCertManagerAlreadyInstalled will be set true when CertManager CRDs be found on the cluster
 	isCertManagerAlreadyInstalled = false
 
-	// Required: the suite tests a build, it does not make one. `dagger call e2e` sets both against
+	// Required: the suite tests a build, it does not make one. `dagger check dag+check://e2e` sets both against
 	// an ephemeral k3s cluster; to run it against another cluster, push an image the cluster can pull and render
 	// the installer for it (`dagger call installer --img=<ref> export --path=install.yaml`).
 	// - E2E_IMAGE=<ref>: the controller image the installer deploys.
@@ -60,9 +60,9 @@ func TestE2E(t *testing.T) {
 
 var _ = BeforeSuite(func() {
 	ExpectWithOffset(1, projectImage).NotTo(BeEmpty(),
-		"E2E_IMAGE is not set: run the suite with `dagger call e2e`")
+		"E2E_IMAGE is not set: run the suite with `dagger check dag+check://e2e`")
 	ExpectWithOffset(1, installerPath).NotTo(BeEmpty(),
-		"E2E_INSTALLER is not set: run the suite with `dagger call e2e`")
+		"E2E_INSTALLER is not set: run the suite with `dagger check dag+check://e2e`")
 	_, _ = fmt.Fprintf(GinkgoWriter, "Testing image %s with installer %s\n", projectImage, installerPath)
 
 	// The tests-e2e are intended to run on a temporary cluster that is created and destroyed for testing.

@@ -18,9 +18,12 @@ env:
 
 # Every job starts its engine on the newest cached engine state (.github/actions/dagger-engine), which the
 # engine-cache job saves from main. A miss, or a stale entry, only means building cold.
+#
+# Tests are checks too. The fast lane runs every check except the tests; each test layer is its own job, selected
+# by its check link (`dagger check -l -f link` lists them). A test whose inputs are unchanged is a cache hit.
 jobs:
   # The static gates: gofmt, golangci-lint, Staticcheck, the generated-files drift gate (deepcopy, CRDs, RBAC)
-  # and the Kubernetes version coupling. Tests run in their own jobs.
+  # and the Kubernetes version coupling.
   check:
     name: dagger check
     runs-on: ubuntu-latest
@@ -31,13 +34,14 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger check
+      - name: dagger check (without tests)
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
           verb: check
+          args: --skip dag+check://go/modules/packages/tests/test --skip dag+check://e2e --skip dag+check://integration/run
 
-  # Unit tests (envtest): go test ./... in the kubebuilder Go base.
+  # Unit tests (envtest): one check per Go package with tests.
   test:
     name: test (envtest)
     runs-on: ubuntu-latest
@@ -48,11 +52,12 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call test
+      - name: dagger check (unit tests)
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: test
+          verb: check
+          args: dag+check://go/modules/packages/tests/test
 
   # The scaffolded Go e2e suite (test/e2e) against an ephemeral k3s cluster inside the engine.
   e2e:
@@ -65,14 +70,15 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call e2e
+      - name: dagger check (e2e)
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: e2e
+          verb: check
+          args: dag+check://e2e
 
-  # The Chainsaw tests in test/chainsaw (declarative apply/assert/error YAML) against an ephemeral k3s cluster
-  # with the installer applied.
+  # The Chainsaw tests in test/chainsaw (declarative apply/assert/error YAML), one check per test directory, each
+  # on its own ephemeral k3s cluster with the installer applied.
   integration:
     name: integration (chainsaw)
     runs-on: ubuntu-latest
@@ -83,11 +89,12 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
-      - name: dagger call integration
+      - name: dagger check (integration)
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
-          call: integration
+          verb: check
+          args: dag+check://integration/run
 
   # On main only: warm one engine with everything the jobs above run, then save its state as the cache they
   # restore. It starts from the previous state, so each save adds only what changed. Pull requests never save,
@@ -104,19 +111,12 @@ jobs:
         uses: ./.github/actions/dagger-engine
         with:
           version: ${{ env.DAGGER_VERSION }}
+      # Every check, tests included: everything the jobs above run.
       - name: dagger check
         uses: dagger/dagger-for-github@27b130bf0f79a7f6fbbbe0fbca6760dc9bb40a77 # v8.4.1
         with:
           version: ${{ env.DAGGER_VERSION }}
           verb: check
-      # dagger-for-github is used once: a second use in the same job runs `dagger --silent version` to detect the
-      # installed CLI, which v1.0 rejects. The step above installed the CLI on PATH; call it directly.
-      - name: dagger call test
-        run: dagger call test
-      - name: dagger call e2e
-        run: dagger call e2e
-      - name: dagger call integration
-        run: dagger call integration
       - name: Pack the engine state
         env:
           ARCHIVE: ${{ runner.temp }}/dagger-engine-state.tar.zst
