@@ -125,7 +125,8 @@ git tag v0.1.0 && git push origin v0.1.0
 2. renders `install.yaml` with the image pinned to its digest;
 3. creates the GitHub release with `install.yaml` attached, so users install with `kubectl apply -f <release URL>`.
 
-`dagger call release-rehearsal` tries steps 1 and 2 locally against a throwaway registry, without credentials.
+To check a release before tagging, `dagger --env multiarch call images` builds what it would publish and
+`dagger call installer --img=<ref>` renders the YAML.
 
 ## Tool versions
 
@@ -156,7 +157,9 @@ v5.7.1 (mise.toml)
 | `.dagger/modules/kubebuilder-env` | The Go base: Go, controller-gen and the envtest binaries in one image |
 | `.dagger/modules/kubebuilder` | The main module: the verbs above |
 
-The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` links. Generation comes from the
+The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` links. Shell that runs inside
+containers (the k3s entrypoint, the cluster waits) is plain `.sh` files in
+[`.dagger/modules/kubebuilder/scripts`](.dagger/modules/kubebuilder/scripts). Generation comes from the
 `//go:generate controller-gen ...` lines in [`generate.go`](generate.go). Three things in that wiring are not obvious:
 
 - **Dagger builds every wired input whenever a module is used**, whichever function you call. Expensive optional
@@ -169,7 +172,7 @@ The modules are wired together in [`dagger.toml`](dagger.toml) with `dag://` lin
 ## Known gaps
 
 - **The release has not run against GitHub yet.** The GHCR push and `gh release create` run for the first time
-  on the first `v*` tag; `release-rehearsal` covers the rest locally.
+  on the first `v*` tag.
 - **No SBOM, provenance or signing.** cosign and syft would fit as two more toolchains plus a step in `release`.
 - **The Helm chart is not wired in.** kubebuilder's helm plugin is alpha.
 - **The dev cluster doesn't hot-reload.** Restart it after a change, or run the controller on your host.
